@@ -17,6 +17,14 @@ These are independent re-implementations, not the authors' code.
 
 Each task is a single self-contained HTML file with no build step and no dependencies.
 
+Options shared by both tasks:
+- **Scene:** *with wall bounces* (as in the paper) or *no wall contact*. In the no-wall scene, the wall ball is
+  replaced by a "drop" ball with the same heights and landing times that drifts away from the wall. The arcing ball
+  drifts inward more slowly (80 instead of 100 px/s), so it stays at least 37 px from the wall.
+- **Input:** keyboard (F / J, or 1 / 2 / 3 in the judgment task) or on-screen buttons for phones and tablets. In the
+  tracking task, the Left / Right ball buttons sit under the scene in portrait and beside it in landscape. The data
+  record which input was used (`key`, `touch` or `click`), since touch timing differs from keyboard timing.
+
 ## Running
 
 - **Locally:** open any HTML file in a browser.
@@ -34,8 +42,9 @@ Data never leaves the participant's browser. Each task downloads CSV files:
 
 There is one row per trial, with ball-level columns prefixed `left_` / `right_`. Key columns:
 
-- **Tracking:** `left_true_ms`, `left_rt_ms`, `first_rt_ms`, `second_rt_ms`, `response_gap_ms`, `two_unique_responses`, `feedback`.
-- **Impact judgment:** `left_offset_ms`, `left_truth`, `left_response`, `left_correct`, `left_landing_rank`, `left_ask_order`, `n_balls`.
+- **Both:** `scene`; ball `type` is `hyp` (arc), `wall` (bounces off the wall) or `drop` (no-wall scene).
+- **Tracking:** `left_true_ms`, `left_rt_ms`, `left_input`, `first_rt_ms`, `second_rt_ms`, `response_gap_ms`, `two_unique_responses`, `feedback`.
+- **Impact judgment:** `left_offset_ms`, `left_truth`, `left_response`, `left_correct`, `left_landing_rank`, `left_ask_order`, `left_resp_input`, `n_balls`.
 
 To collect data from remote participants, the files would need to be emailed back, or the tasks connected to a
 backend such as a form endpoint or JATOS. That isn't included here.

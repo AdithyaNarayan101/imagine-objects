@@ -24,10 +24,32 @@
   label { font-size: 14px; color: var(--ink2); }
   input[type=text], input[type=number], select { font: inherit; font-size: 14px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; }
   input[type=number] { width: 80px; }
+  select, input[type=text] { max-width: 100%; min-width: 0; }
+  .row > * { max-width: 100%; }
   .err { color: #b3261e; min-height: 20px; font-size: 14px; }
   .topbar { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
   #counter { color: var(--accent); font-weight: 600; }
   #stage-wrap { width: 100%; max-width: 800px; margin: 0 auto; }
+  /* play area: scene + two tap buttons (below the scene; beside it on a phone held sideways) */
+  .play { display: grid; grid-template-columns: 1fr 1fr; grid-template-areas: "stage stage" "l r"; gap: 10px;
+    max-width: 800px; margin: 0 auto; }
+  .play #stage-wrap { grid-area: stage; }
+  #tap-L { grid-area: l; } #tap-R { grid-area: r; }
+  .tap { touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+    min-height: 64px; border-radius: 12px; border: 2px solid var(--line); background: #fff; color: var(--ink);
+    font: inherit; font-size: 16px; font-weight: 600; display: flex; align-items: center; justify-content: center;
+    gap: 10px; cursor: pointer; }
+  .tap.hit { background: #dfe8fb; border-color: var(--accent); }
+  .tap.absent { opacity: .35; }
+  @media (orientation: landscape) and (max-height: 540px) {
+    body { padding: 6px 10px; }
+    .topbar h1 { display: none; }
+    .topbar { margin-bottom: 4px; }
+    .play { grid-template-columns: 1fr auto 1fr; grid-template-areas: "l stage r"; max-width: none; }
+    .play #stage-wrap { width: calc((100vh - 100px) * 1.29); width: calc((100dvh - 100px) * 1.29); max-width: 100%; }
+    .tap { min-height: 0; flex-direction: column; }
+    #prompt { margin: 4px 0; font-size: 14px; }
+  }
   canvas { width: 100%; height: auto; display: block; border-radius: 8px; border: 1px solid var(--line); }
   #prompt { text-align: center; min-height: 26px; margin: 10px 0; color: var(--ink2); }
   .controls { display: flex; justify-content: center; gap: 12px; margin-top: 6px; flex-wrap: wrap; }
@@ -61,6 +83,8 @@ const TRUE_T = [1.0, 1.2, 1.4, 1.6];
 const HYP = { h: [100, 140, 60, 180], vy: [95, 110, 216, 180], vx: 100 };
 // wall ball: toward the wall at 280 px/s, bounces off it after the freeze (paper heights; vy solved)
 const WALLB = { h: [280, 480, 400, 440], vx: 280, e: 0.6 };
+const HYP_VX_NOWALL = 80; // no-wall scene: slower inward drift of the arcing ball, so it stays well clear of the wall
+const DROP_VX = 80;       // no-wall scene: horizontal drift of the drop ball, away from the wall (px/s)
 const COLORS = { yellow: '#f2c200', purple: '#8e44ad' };
 
 const PRESTATIC_MS = 500;   // balls shown still before motion starts
@@ -74,8 +98,15 @@ function makeBall(type, side, ti) {
   const x0 = WALL_X + s * (WALL_HALF + START_DIST);
   const T = TRUE_T[ti];
   if (type === 'hyp') {
-    const h0 = HYP.h[ti], vy = HYP.vy[ti], vx = -s * HYP.vx;
+    const h0 = HYP.h[ti], vy = HYP.vy[ti], vx = -s * (S.scene === 'nowall' ? HYP_VX_NOWALL : HYP.vx);
     return { type, side, ti, T, h0, vy0: vy, vx0: vx,
+      pos(t) { const tt = Math.min(t, T); return { x: x0 + vx * tt, y: GROUND_Y - (h0 + vy * tt - G * tt * tt / 2), landed: t >= T }; } };
+  }
+  if (type === 'wall' && S.scene === 'nowall') {
+    // "drop" ball (no-wall scene): same heights and landing times as the wall ball, but drifts
+    // away from the wall, so neither ball ever touches it
+    const h0 = WALLB.h[ti], vy = -(h0 - R - G * T * T / 2) / T, vx = s * DROP_VX;
+    return { type: 'drop', side, ti, T, h0, vy0: vy, vx0: vx,
       pos(t) { const tt = Math.min(t, T); return { x: x0 + vx * tt, y: GROUND_Y - (h0 + vy * tt - G * tt * tt / 2), landed: t >= T }; } };
   }
   const h0 = WALLB.h[ti];
@@ -96,10 +127,12 @@ const S = {
   mode: '1b', reps: 2, nBlocks: 2, doPractice: true, doQuiz: true,
   feedbackMode: 'none',   // none | practice | training | all
   nTraining: 16,
+  scene: 'wall',          // wall (as in the paper) | nowall (arcs and drops, no wall contact)
   colorOf: Math.random() < 0.5 ? { hyp: 'yellow', wall: 'purple' } : { hyp: 'purple', wall: 'yellow' },
   phases: [], phaseIdx: 0, trialIdx: 0, globalTrial: 0, data: [], quizAttempts: 0, quizPassed: null,
   state: 'setup',
 };
+S.colorOf.drop = S.colorOf.wall;   // the drop ball takes the wall ball's color
 let TR = null, paused = false, pendingRestarts = 0;
 const app = document.getElementById('app');
 const shuffle = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -181,20 +214,29 @@ document.addEventListener('keydown', (e) => {
   if ((k === ' ' || k === 'enter') && S.state === 'screen') { const b = document.getElementById('go'); if (b) { e.preventDefault(); b.click(); } return; }
   if (!KEYS[k] || e.repeat) return;
   e.preventDefault();
+  const tb = document.getElementById('tap-' + KEYS[k]);
+  if (tb) { tb.classList.add('hit'); setTimeout(() => tb.classList.remove('hit'), 120); }
+  registerPress(KEYS[k], evtTime(e), 'key');
+});
+// one response, from a key (F/J) or an on-screen tap button
+function registerPress(side, t, input) {
   if (S.state !== 'trial' || !TR || paused) return;
-  const t = evtTime(e);
   if (TR.onset === null) { TR.anticipations++; return; }
-  TR.presses.push({ side: KEYS[k], rt: t - TR.onset });
+  TR.presses.push({ side, rt: t - TR.onset, input });
   const sides = new Set(TR.presses.map((p) => p.side));
   if (sides.size >= TR.balls.length && !TR.ending && TR.allowEarlyEnd) { TR.ending = true; setTimeout(() => endTrial(false), 300); }
-});
+}
 document.addEventListener('visibilitychange', () => { if (document.hidden && !paused && ['trial', 'between'].includes(S.state)) togglePause(); });
 
 // ---------- task screen ----------
 function renderTask(label) {
   app.innerHTML = `
     <div class="topbar"><h1 style="margin:0;">Imagined Objects Tracking</h1><div id="counter"></div></div>
-    <div id="stage-wrap"><canvas id="cv" width="${W}" height="${H}"></canvas></div>
+    <div class="play">
+      <button class="tap" id="tap-L" aria-label="Left ball">Left ball <kbd>F</kbd></button>
+      <div id="stage-wrap"><canvas id="cv" width="${W}" height="${H}"></canvas></div>
+      <button class="tap" id="tap-R" aria-label="Right ball">Right ball <kbd>J</kbd></button>
+    </div>
     <div id="prompt"></div>
     <div class="controls">
       <button class="btn" id="pause-btn">Pause (P)</button>
@@ -203,8 +245,18 @@ function renderTask(label) {
     <div id="pause-overlay"><div class="panel" style="max-width:420px;text-align:center;">
       <h2>Paused</h2><p class="muted">A trial interrupted by the pause will start again.</p>
       <button class="btn primary" id="resume-btn">Resume (P)</button></div></div>`;
+  window.scrollTo(0, 0);
   canvas = document.getElementById('cv'); ctx = canvas.getContext('2d');
   drawScene([], 0);
+  ['L', 'R'].forEach((side) => {
+    const b = document.getElementById('tap-' + side);
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      b.classList.add('hit'); setTimeout(() => b.classList.remove('hit'), 120);
+      registerPress(side, evtTime(e), e.pointerType === 'mouse' ? 'click' : 'touch');
+    });
+    b.addEventListener('click', (e) => e.preventDefault());
+  });
   document.getElementById('pause-btn').onclick = togglePause;
   document.getElementById('resume-btn').onclick = togglePause;
   document.getElementById('end-btn').onclick = endSession;
@@ -229,6 +281,7 @@ function startTrial() {
     restarts: pendingRestarts, startIso: new Date().toISOString(), allowEarlyEnd: !ph.seen,
     endT: ph.seen ? Math.max(...balls.map((b) => b.T)) * 1000 + 700 : null };
   updateCounter();
+  ['L', 'R'].forEach((sd) => { const b = document.getElementById('tap-' + sd); if (b) b.classList.toggle('absent', !balls.some((x) => x.side === sd)); });
   setPrompt(ph.seen ? `Press when each ball <b>hits the ground</b>: ${keyHint(balls)}`
                     : `Imagine the motion. Press when each ball <b>would hit the ground</b>: ${keyHint(balls)}`);
   drawScene(balls, 0);
@@ -278,6 +331,8 @@ function endTrial(timedOut) {
     rec[`${key}_rt_ms`] = rt[s];
     rec[`${key}_error_ms`] = b && rt[s] !== null ? rt[s] - b.T * 1000 : null;
     rec[`${key}_n_presses`] = TR.presses.filter((p) => p.side === s).length;
+    const fp = TR.presses.find((p) => p.side === s);
+    rec[`${key}_input`] = fp ? fp.input : '';
   });
   const ord = (i) => answered[i] ? { side: answered[i], rt: rt[answered[i]], T: bySide[answered[i]].T * 1000, type: bySide[answered[i]].type } : null;
   const f = ord(0), sc = ord(1);
@@ -341,13 +396,14 @@ function instructionsHtml() {
   const two = S.mode !== '1a';
   return `
     <p>You'll see a short animation of ${two ? 'two balls' : 'a ball'} in a room with a wall in the middle and
-    green ground at the bottom. The balls move as real objects would: they fall under gravity and bounce off the wall.</p>
+    green ground at the bottom. The balls move as real objects would: ${S.scene === 'nowall' ? 'they fall under gravity, and some rise before falling. They never touch the wall.' : 'they fall under gravity and bounce off the wall.'}</p>
     ${S.mode === '2'
       ? `<p>The animation plays all the way through. Press a key at the moment ${two ? 'each' : 'the'} ball <b>hits the ground</b>.</p>`
       : `<p>After half a second the animation <b>freezes</b>. Keep the motion going <b>in your imagination</b>, and press a
          key at the moment ${two ? 'each' : 'the'} ball <b>would hit the ground</b>.</p>`}
     <p>Press <kbd>F</kbd> (left hand) for a ball <b>left</b> of the wall and <kbd>J</kbd> (right hand) for a ball
-    <b>right</b> of the wall. ${two ? 'Press each key once per trial.' : ''} Be as accurate in time as you can.</p>
+    <b>right</b> of the wall. On a phone or tablet, tap the <b>Left ball</b> / <b>Right ball</b> buttons instead
+    (turn the phone sideways to hold one under each thumb). ${two ? 'Press each key once per trial.' : ''} Be as accurate in time as you can.</p>
     <p class="muted">Pause any time with <kbd>P</kbd>.</p>`;
 }
 function showPhaseIntro() {
@@ -438,10 +494,10 @@ function endSession() {
 
 // ---------- data ----------
 const COLS = ['participant_id', 'session_id', 'session_start_iso', 'task_version', 'mode', 'reps_per_condition',
-  'feedback_mode', 'n_training', 'gravity_px_s2', 'ball_radius_px', 'pause_ms', 'color_hyperbole', 'color_wall', 'quiz_passed_first_try', 'quiz_attempts',
+  'feedback_mode', 'n_training', 'gravity_px_s2', 'ball_radius_px', 'pause_ms', 'scene', 'color_hyperbole', 'color_wall', 'quiz_passed_first_try', 'quiz_attempts',
   'phase', 'block', 'trial_in_phase', 'trial_global', 'n_balls', 'seen',
-  'left_type', 'left_color', 'left_true_ms', 'left_h0_px', 'left_vy0_px_s', 'left_rt_ms', 'left_error_ms', 'left_n_presses',
-  'right_type', 'right_color', 'right_true_ms', 'right_h0_px', 'right_vy0_px_s', 'right_rt_ms', 'right_error_ms', 'right_n_presses',
+  'left_type', 'left_color', 'left_true_ms', 'left_h0_px', 'left_vy0_px_s', 'left_rt_ms', 'left_error_ms', 'left_n_presses', 'left_input',
+  'right_type', 'right_color', 'right_true_ms', 'right_h0_px', 'right_vy0_px_s', 'right_rt_ms', 'right_error_ms', 'right_n_presses', 'right_input',
   'first_side', 'first_type', 'first_rt_ms', 'first_true_ms', 'second_side', 'second_type', 'second_rt_ms', 'second_true_ms',
   'response_gap_ms', 'two_unique_responses', 'feedback', 'timed_out', 'anticipations', 'restarts', 'freeze_ms', 'start_iso'];
 function csvCell(v) {
@@ -453,7 +509,7 @@ function buildCSV(rows) {
   const base = { participant_id: S.participantId, session_id: S.sessionId, session_start_iso: S.sessionStartIso,
     task_version: TASK_VERSION, mode: S.mode, reps_per_condition: S.reps,
     feedback_mode: S.feedbackMode, n_training: ['training', 'all'].includes(S.feedbackMode) ? S.nTraining : 0, gravity_px_s2: G, ball_radius_px: R,
-    pause_ms: S.mode === '2' ? '' : PAUSE_S * 1000, color_hyperbole: S.colorOf.hyp, color_wall: S.colorOf.wall,
+    pause_ms: S.mode === '2' ? '' : PAUSE_S * 1000, scene: S.scene, color_hyperbole: S.colorOf.hyp, color_wall: S.colorOf.wall,
     quiz_passed_first_try: S.quizPassed === null ? '' : (S.quizPassed ? 1 : 0), quiz_attempts: S.quizAttempts };
   return [COLS.join(','), ...rows.map((r) => COLS.map((c) => csvCell(c in r ? r[c] : base[c])).join(','))].join('\n');
 }
@@ -555,6 +611,11 @@ function showSetup() {
     Balls move for 0.5 s and then freeze; participants continue the motion in their mind and press
     <kbd>F</kbd> / <kbd>J</kbd> when each ball would hit the ground.</p>
     <div class="row"><label for="pid">Participant ID</label><input type="text" id="pid" placeholder="e.g. P01" autocomplete="off"></div>
+    <div class="row"><label for="scene">Scene</label>
+      <select id="scene">
+        <option value="wall" selected>With wall bounces (as in the paper)</option>
+        <option value="nowall">No wall contact: one ball arcs up and down, the other drops</option>
+      </select></div>
     <div class="row"><label for="mode">Version</label>
       <select id="mode">
         <option value="1b" selected>Exp 1b — two balls, imagined (main)</option>
@@ -594,6 +655,7 @@ function showSetup() {
     S.doPractice = document.getElementById('prac').checked; S.doQuiz = document.getElementById('quiz').checked;
     S.feedbackMode = document.getElementById('fbm').value;
     S.nTraining = Math.max(1, parseInt(document.getElementById('ntrain').value, 10) || 16);
+    S.scene = document.getElementById('scene').value;
     S.sessionStartIso = new Date().toISOString();
     S.phases = buildPhases(); S.phaseIdx = 0; S.trialIdx = 0;
     showPhaseIntro();

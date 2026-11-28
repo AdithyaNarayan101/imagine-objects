@@ -24,10 +24,25 @@
   label { font-size: 14px; color: var(--ink2); }
   input[type=text], input[type=number], select { font: inherit; font-size: 14px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; }
   input[type=number] { width: 80px; }
+  select, input[type=text] { max-width: 100%; min-width: 0; }
+  .row > * { max-width: 100%; }
   .err { color: #b3261e; min-height: 20px; font-size: 14px; }
   .topbar { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
   #counter { color: var(--accent); font-weight: 600; }
   #stage-wrap { width: 100%; max-width: 800px; margin: 0 auto; }
+  #answer-row { max-width: 800px; margin-left: auto; margin-right: auto; }
+  #answer-row .btn { flex: 1 1 0; max-width: 230px; min-height: 54px; font-size: 16px; font-weight: 600;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+  #answer-row .btn:active { background: #dfe8fb; border-color: var(--accent); }
+  @media (max-width: 520px) { #answer-row .btn kbd { display: none; } #answer-row { gap: 8px; } }
+  @media (orientation: landscape) and (max-height: 540px) {
+    body { padding: 6px 10px; }
+    .topbar h1 { display: none; }
+    .topbar { margin-bottom: 4px; }
+    #stage-wrap { width: calc((100vh - 170px) * 1.29); width: calc((100dvh - 170px) * 1.29); max-width: 100%; }
+    #prompt { margin: 4px 0; font-size: 14px; min-height: 0; }
+    #answer-row .btn { min-height: 44px; }
+  }
   canvas { width: 100%; height: auto; display: block; border-radius: 8px; border: 1px solid var(--line); }
   #prompt { text-align: center; min-height: 26px; margin: 10px 0; color: var(--ink2); }
   .controls { display: flex; justify-content: center; gap: 12px; margin-top: 6px; flex-wrap: wrap; }
@@ -64,6 +79,8 @@ const TRUE_T = [1.0, 1.2, 1.4, 1.6];
 const HYP = { h: [100, 140, 60, 180], vy: [95, 110, 216, 180], vx: 100 };
 // wall ball: toward the wall at 280 px/s, bounces off it after the freeze (paper heights; vy solved)
 const WALLB = { h: [280, 480, 400, 440], vx: 280, e: 0.6 };
+const HYP_VX_NOWALL = 80; // no-wall scene: slower inward drift of the arcing ball, so it stays well clear of the wall
+const DROP_VX = 80;       // no-wall scene: horizontal drift of the drop ball, away from the wall (px/s)
 const COLORS = { yellow: '#f2c200', purple: '#8e44ad' };
 
 const PRESTATIC_MS = 500;   // balls shown still before motion starts
@@ -79,8 +96,15 @@ function makeBall(type, side, ti) {
   const x0 = WALL_X + s * (WALL_HALF + START_DIST);
   const T = TRUE_T[ti];
   if (type === 'hyp') {
-    const h0 = HYP.h[ti], vy = HYP.vy[ti], vx = -s * HYP.vx;
+    const h0 = HYP.h[ti], vy = HYP.vy[ti], vx = -s * (S.scene === 'nowall' ? HYP_VX_NOWALL : HYP.vx);
     return { type, side, ti, T, h0, vy0: vy, vx0: vx,
+      pos(t) { const tt = Math.min(t, T); return { x: x0 + vx * tt, y: GROUND_Y - (h0 + vy * tt - G * tt * tt / 2), landed: t >= T }; } };
+  }
+  if (type === 'wall' && S.scene === 'nowall') {
+    // "drop" ball (no-wall scene): same heights and landing times as the wall ball, but drifts
+    // away from the wall, so neither ball ever touches it
+    const h0 = WALLB.h[ti], vy = -(h0 - R - G * T * T / 2) / T, vx = s * DROP_VX;
+    return { type: 'drop', side, ti, T, h0, vy0: vy, vx0: vx,
       pos(t) { const tt = Math.min(t, T); return { x: x0 + vx * tt, y: GROUND_Y - (h0 + vy * tt - G * tt * tt / 2), landed: t >= T }; } };
   }
   const h0 = WALLB.h[ti];
@@ -100,9 +124,11 @@ const S = {
   participantId: 'anon', sessionId: Math.random().toString(36).slice(2, 10), sessionStartIso: new Date().toISOString(),
   offsets: [-300, 0, 300], reps1: 3, reps2: 2, nBlocks: 2, mixing: 'interleaved', seenMode: false,
   doPractice: true, testFeedback: false,
+  scene: 'wall',          // wall (as in the paper) | nowall (arcs and drops, no wall contact)
   colorOf: Math.random() < 0.5 ? { hyp: 'yellow', wall: 'purple' } : { hyp: 'purple', wall: 'yellow' },
   phases: [], phaseIdx: 0, trialIdx: 0, globalTrial: 0, data: [], state: 'setup',
 };
+S.colorOf.drop = S.colorOf.wall;   // the drop ball takes the wall ball's color
 let TR = null, paused = false, pendingRestarts = 0;
 const app = document.getElementById('app');
 const shuffle = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -213,10 +239,14 @@ function renderTask() {
     <div id="pause-overlay"><div class="panel" style="max-width:420px;text-align:center;">
       <h2>Paused</h2><p class="muted">A trial interrupted by the pause will start again.</p>
       <button class="btn primary" id="resume-btn">Resume (P)</button></div></div>`;
+  window.scrollTo(0, 0);
   canvas = document.getElementById('cv'); ctx = canvas.getContext('2d');
   drawScene([], 0);
-  document.querySelectorAll('#answer-row button').forEach((b) => { b.onclick = (e) => {
-    if (S.state === 'trial' && TR && TR.asking && !paused) answer(b.dataset.r, 'click', evtTime(e)); }; });
+  document.querySelectorAll('#answer-row button').forEach((b) => {
+    let ptype = 'click';
+    b.addEventListener('pointerdown', (e) => { ptype = e.pointerType === 'mouse' ? 'click' : 'touch'; });
+    b.onclick = (e) => { if (S.state === 'trial' && TR && TR.asking && !paused) answer(b.dataset.r, ptype, evtTime(e)); };
+  });
   document.getElementById('pause-btn').onclick = togglePause;
   document.getElementById('resume-btn').onclick = togglePause;
   document.getElementById('end-btn').onclick = endSession;
@@ -349,7 +379,7 @@ function finishPhase() {
 function instructionsHtml() {
   return `
     <p>You'll see one or two balls in a room with a wall in the middle and green ground at the bottom. The balls move as
-    real objects would: they fall under gravity and bounce off the wall.</p>
+    real objects would: ${S.scene === 'nowall' ? 'they fall under gravity, and some rise before falling. They never touch the wall.' : 'they fall under gravity and bounce off the wall.'}</p>
     ${S.seenMode
       ? '<p>The animation plays until the balls land.</p>'
       : '<p>After half a second the animation <b>freezes</b>. Keep the motion going <b>in your imagination</b>.</p>'}
@@ -357,7 +387,8 @@ function instructionsHtml() {
     ball's color. Sometimes the flash comes exactly when the ball hits the ground, sometimes <b>too early</b>, and
     sometimes <b>too late</b>.</p>
     <p>After the flashes, judge each ball's flash: <kbd>1</kbd> too early · <kbd>2</kbd> on time · <kbd>3</kbd> too late
-    (or click). With two balls you'll be asked about each one in turn; the ball being asked about is circled.</p>
+    (or tap the buttons on a phone or tablet). With two balls you'll be asked about each one in turn; the ball being
+    asked about is circled.</p>
     <p class="muted">Pause any time with <kbd>P</kbd>.</p>`;
 }
 function showPhaseIntro() {
@@ -410,7 +441,7 @@ function endSession() {
 const BALL_COLS = ['type', 'color', 'true_ms', 'offset_ms', 'flash_ms', 'flash_onset_ms', 'landing_rank', 'truth', 'response',
   'correct', 'resp_rt_ms', 'ask_order', 'resp_input'];
 const COLS = ['participant_id', 'session_id', 'session_start_iso', 'task_version', 'mode', 'offsets_ms', 'mixing',
-  'gravity_px_s2', 'ball_radius_px', 'pause_ms', 'flash_dur_ms', 'color_hyperbole', 'color_wall',
+  'gravity_px_s2', 'ball_radius_px', 'pause_ms', 'flash_dur_ms', 'scene', 'color_hyperbole', 'color_wall',
   'phase', 'block', 'trial_in_phase', 'trial_global', 'n_balls', 'seen', 'impact_tie',
   ...BALL_COLS.map((c) => 'left_' + c), ...BALL_COLS.map((c) => 'right_' + c),
   'restarts', 'stray_keys', 'freeze_ms', 'start_iso'];
@@ -423,7 +454,7 @@ function buildCSV(rows) {
   const base = { participant_id: S.participantId, session_id: S.sessionId, session_start_iso: S.sessionStartIso,
     task_version: TASK_VERSION, mode: S.seenMode ? 'seen' : 'imagined', offsets_ms: S.offsets.join('|'), mixing: S.mixing,
     gravity_px_s2: G, ball_radius_px: R, pause_ms: S.seenMode ? '' : PAUSE_S * 1000, flash_dur_ms: FLASH_MS,
-    color_hyperbole: S.colorOf.hyp, color_wall: S.colorOf.wall };
+    scene: S.scene, color_hyperbole: S.colorOf.hyp, color_wall: S.colorOf.wall };
   return [COLS.join(','), ...rows.map((r) => COLS.map((c) => csvCell(c in r ? r[c] : base[c])).join(','))].join('\n');
 }
 function saveCSV(rows, tag) {
@@ -515,6 +546,11 @@ function showSetup() {
     but instead of pressing a key at impact, a flash marks each ball's landing on time, too early or too late, and the
     participant judges it. One- and two-ball trials are compared.</p>
     <div class="row"><label for="pid">Participant ID</label><input type="text" id="pid" placeholder="e.g. P01" autocomplete="off"></div>
+    <div class="row"><label for="scene">Scene</label>
+      <select id="scene">
+        <option value="wall" selected>With wall bounces (as in the paper)</option>
+        <option value="nowall">No wall contact: one ball arcs up and down, the other drops</option>
+      </select></div>
     <div class="row"><label for="offs">Flash offsets (ms, comma-separated; 0 = on time)</label>
       <input type="text" id="offs" value="${S.offsets.join(', ')}" style="width:200px"></div>
     <div class="row"><label for="r1">Repetitions · one-ball scenes (×16)</label><input type="number" id="r1" min="0" max="10" value="${S.reps1}">
@@ -545,6 +581,7 @@ function showSetup() {
     S.offsets = [...new Set(offs)].sort((a, b) => a - b); S.reps1 = r1; S.reps2 = r2;
     S.mixing = document.getElementById('mix').value; S.seenMode = document.getElementById('seen').checked;
     S.doPractice = document.getElementById('prac').checked; S.testFeedback = document.getElementById('tfb').checked;
+    S.scene = document.getElementById('scene').value;
     S.sessionStartIso = new Date().toISOString();
     S.phases = buildPhases(); S.phaseIdx = 0; S.trialIdx = 0;
     showPhaseIntro();
