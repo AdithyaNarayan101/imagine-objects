@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Imagined Objects</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Browser experiments on how many moving objects we can track in imagination.">
+<style>
+  :root {
+    --bg: #f4f4f1; --panel: #ffffff; --ink: #1c1c1a; --ink2: #5d5c57; --line: #dddcd6;
+    --accent: #2a62c9; --yellow: #f2c200; --purple: #8e44ad;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141413; --panel: #1e1e1c; --ink: #ecebe6; --ink2: #a3a29c; --line: #34332f; --accent: #7aa5f0;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #141413; --panel: #1e1e1c; --ink: #ecebe6; --ink2: #a3a29c; --line: #34332f; --accent: #7aa5f0;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding: 40px 16px 56px; }
+  main { max-width: 760px; margin: 0 auto; }
+  .eyebrow { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink2); margin: 0 0 10px; }
+  h1 { font-size: clamp(28px, 5vw, 40px); line-height: 1.12; margin: 0 0 16px; letter-spacing: -0.01em; }
+  h2 { font-size: 19px; margin: 40px 0 12px; }
+  p { line-height: 1.65; margin: 0 0 14px; }
+  .lead { font-size: 18px; color: var(--ink); }
+  .muted { color: var(--ink2); }
+  a { color: var(--accent); }
+  .scene { display: block; width: 100%; max-width: 760px; height: auto; margin: 26px 0 8px; border-radius: 12px; border: 1px solid var(--line); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px;
+    display: flex; flex-direction: column; }
+  .card h3 { margin: 0 0 6px; font-size: 18px; }
+  .card .meta { font-size: 13px; color: var(--ink2); margin-bottom: 10px; }
+  .card p { font-size: 15px; flex: 1; }
+  .btn { display: inline-block; align-self: flex-start; margin-top: 6px; padding: 9px 18px; border-radius: 8px;
+    background: var(--accent); color: #fff; text-decoration: none; font-weight: 500; font-size: 15px; }
+  .btn:hover { filter: brightness(1.08); }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .btn { color: #0e1a33; } }
+  :root[data-theme="dark"] .btn { color: #0e1a33; }
+  .hyp { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 6px; }
+  .hyp div { border-left: 3px solid var(--line); padding: 2px 0 2px 14px; }
+  .hyp b { display: block; margin-bottom: 4px; }
+  .hyp p { font-size: 15px; margin: 0; }
+  ul { padding-left: 20px; line-height: 1.65; }
+  footer { margin-top: 48px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 14px; color: var(--ink2); }
+  kbd { font-family: inherit; border: 1px solid var(--line); border-bottom-width: 3px; border-radius: 5px; padding: 0 6px; font-size: .9em; }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow">Experiments in mental simulation</p>
+  <h1>How many moving objects can you track in your imagination?</h1>
+  <p class="lead">When we watch moving objects, we can follow several at once. But what happens when the objects are
+  only in our mind's eye? These short browser experiments ask people to keep imagined balls moving after an animation
+  freezes, and to tell us when each one would hit the ground.</p>
+
+  <svg class="scene" viewBox="0 0 760 300" role="img" aria-label="Two balls in a room with a wall in the middle; dotted paths show their imagined motion after the animation freezes.">
+    <rect width="760" height="300" fill="#cfe6f5"/>
+    <rect y="262" width="760" height="38" fill="#4caf50"/>
+    <rect x="376" y="0" width="8" height="262" fill="#8a8a8a"/>
+    <path d="M150 170 Q 205 70 262 242" fill="none" stroke="#1c1c1a" stroke-width="2" stroke-dasharray="3 7" opacity=".55"/>
+    <path d="M560 60 L 380 140 Q 470 170 512 242" fill="none" stroke="#1c1c1a" stroke-width="2" stroke-dasharray="3 7" opacity=".55"/>
+    <circle cx="150" cy="170" r="17" fill="#f2c200" stroke="rgba(0,0,0,.45)" stroke-width="2"/>
+    <circle cx="560" cy="60" r="17" fill="#8e44ad" stroke="rgba(0,0,0,.45)" stroke-width="2"/>
+    <circle cx="262" cy="244" r="17" fill="none" stroke="#f2c200" stroke-width="3" stroke-dasharray="5 5"/>
+    <circle cx="512" cy="244" r="17" fill="none" stroke="#8e44ad" stroke-width="3" stroke-dasharray="5 5"/>
+    <text x="150" y="212" text-anchor="middle" font-size="14" fill="#1c1c1a" font-family="system-ui, sans-serif">freezes here</text>
+    <text x="236" y="249" text-anchor="end" font-size="14" fill="#1c1c1a" font-family="system-ui, sans-serif">imagined landing</text>
+  </svg>
+  <p class="muted" style="font-size:14px">The balls move for half a second, then freeze. The rest happens in your head.</p>
+
+  <h2>Background</h2>
+  <p>In <a href="https://doi.org/10.1038/s41467-025-61021-8">Balaban &amp; Ullman (2025)</a>, people imagined one or two
+  balls continuing their motion and pressed a key when each would land. With one ball, answers closely matched the true
+  landing times. With two, the second answer came much later than it should have. The responses were best explained by
+  a model that simulates <em>one object at a time</em>, not both together.</p>
+  <p>That leaves an open question: where exactly is the bottleneck?</p>
+  <div class="hyp">
+    <div><b>Serial imagination</b><p>We can only move one object forward in our imagination at a time, so the second
+    object's simulation starts late.</p></div>
+    <div><b>Serial readout</b><p>We imagine both objects in parallel, but turning that into a timed response, or a
+    decision, happens one object at a time.</p></div>
+  </div>
+
+  <h2>The experiments</h2>
+  <div class="cards">
+    <article class="card">
+      <h3>Imagined Objects Tracking</h3>
+      <div class="meta">Replication of Experiment 1 · about 10 minutes</div>
+      <p>One or two balls move and freeze. Press <kbd>F</kbd> or <kbd>J</kbd> at the moment each ball would hit the
+      ground. Includes the original one-ball and two-ball versions, a watch-it-land control, and optional feedback and
+      training.</p>
+      <a class="btn" href="tasks/tracking.html">Start</a>
+    </article>
+    <article class="card">
+      <h3>Imagined Impact Judgment</h3>
+      <div class="meta">New variant · about 15 minutes</div>
+      <p>Same scenes, but no timed key press. A flash marks each ball's landing, sometimes on time, sometimes too early
+      or too late. You judge each flash. If imagination is serial, one of two balls should feel "late", so its on-time
+      flashes would seem too early.</p>
+      <a class="btn" href="tasks/impact-judgment.html">Start</a>
+    </article>
+  </div>
+
+  <h2>Before you start</h2>
+  <ul>
+    <li>Use a computer with a keyboard, in a quiet place, with the browser window large.</li>
+    <li>You can pause at any time with <kbd>P</kbd>. A trial interrupted by a pause simply restarts.</li>
+    <li>Your responses are saved as CSV files that download to your own computer, after each block and at the end.
+    Nothing is uploaded or sent anywhere.</li>
+  </ul>
+
+  <footer>
+    Based on Balaban, H., &amp; Ullman, T. D. (2025). The capacity limits of moving objects in the imagination.
+    <i>Nature Communications</i>, 16, 5899.
+    <a href="https://doi.org/10.1038/s41467-025-61021-8">doi:10.1038/s41467-025-61021-8</a>.
+    These are independent re-implementations for research and teaching, not the authors' original code.
+  </footer>
+</main>
+</body>
+</html>

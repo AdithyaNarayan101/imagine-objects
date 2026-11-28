@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Imagined Objects Tracking</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg: #f4f4f1; --panel: #ffffff; --ink: #1c1c1a; --ink2: #5d5c57; --line: #dddcd6; --accent: #2a62c9; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding: 16px; }
+  #app { max-width: 860px; margin: 0 auto; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px 26px; }
+  h1 { font-size: 22px; margin: 0 0 10px; } h2 { font-size: 19px; margin: 0 0 10px; }
+  p, li { line-height: 1.55; }
+  .muted { color: var(--ink2); }
+  .btn { font: inherit; font-size: 15px; padding: 9px 18px; border-radius: 8px; border: 1px solid var(--line);
+    background: #fff; color: var(--ink); cursor: pointer; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.danger { color: #b3261e; border-color: #e8c4c1; }
+  kbd { font-family: inherit; border: 1px solid #bbb; border-bottom-width: 3px; border-radius: 5px; padding: 0 7px; background: #fafafa; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+  label { font-size: 14px; color: var(--ink2); }
+  input[type=text], input[type=number], select { font: inherit; font-size: 14px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; }
+  input[type=number] { width: 80px; }
+  .err { color: #b3261e; min-height: 20px; font-size: 14px; }
+  .topbar { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+  #counter { color: var(--accent); font-weight: 600; }
+  #stage-wrap { width: 100%; max-width: 800px; margin: 0 auto; }
+  canvas { width: 100%; height: auto; display: block; border-radius: 8px; border: 1px solid var(--line); }
+  #prompt { text-align: center; min-height: 26px; margin: 10px 0; color: var(--ink2); }
+  .controls { display: flex; justify-content: center; gap: 12px; margin-top: 6px; flex-wrap: wrap; }
+  #pause-overlay { position: fixed; inset: 0; background: rgba(20,20,18,.75); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
+  #pause-overlay.show { display: flex; }
+  .quiz-q { margin: 14px 0; } .quiz-q label { display: block; color: var(--ink); margin: 4px 0; font-size: 15px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; } th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: center; }
+  th { color: var(--ink2); font-weight: 500; }
+  .swatch { display: inline-block; width: 13px; height: 13px; border-radius: 50%; vertical-align: -1px; border: 1px solid #0004; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+// =====================================================================
+//  Imagined Objects Tracking — after Balaban & Ullman (2025), Nat Commun 16:5899, Exp. 1
+//  Exp 1b (default): two balls move for 0.5 s, freeze; press F / J when each would hit the ground.
+//  Also: Exp 1a (one ball) and Exp 2 (perception control: animation plays to impact).
+// =====================================================================
+const TASK_VERSION = 'iot-v1';
+
+// ---------- scene & physics (pixels, seconds) ----------
+const W = 800, H = 620, GROUND_Y = 560;       // ground surface at y = 560 (canvas coords)
+const WALL_X = 400, WALL_HALF = 6;
+const G = 350;            // px/s^2 — recovered from the paper's cannonball parameters
+const R = 20;             // ball radius (px) — idem
+const START_DIST = 185;   // ball centre to wall surface at onset (paper: 185 px)
+const PAUSE_S = 0.5;      // animation freezes after 0.5 s
+const TRUE_T = [1.0, 1.2, 1.4, 1.6];
+// cannonball ("hyperbole") ball: up and toward the centre, never reaches the wall (paper values)
+const HYP = { h: [100, 140, 60, 180], vy: [95, 110, 216, 180], vx: 100 };
+// wall ball: toward the wall at 280 px/s, bounces off it after the freeze (paper heights; vy solved)
+const WALLB = { h: [280, 480, 400, 440], vx: 280, e: 0.6 };
+const COLORS = { yellow: '#f2c200', purple: '#8e44ad' };
+
+const PRESTATIC_MS = 500;   // balls shown still before motion starts
+const RESP_WINDOW_MS = 6000;// max time (from motion onset) to respond
+const ITI_MS = 900;
+const KEYS = { f: 'L', j: 'R' };
+
+// ball state at time t (s) since motion onset; returns {x, y, landed}
+function makeBall(type, side, ti) {
+  const s = side === 'L' ? -1 : 1;
+  const x0 = WALL_X + s * (WALL_HALF + START_DIST);
+  const T = TRUE_T[ti];
+  if (type === 'hyp') {
+    const h0 = HYP.h[ti], vy = HYP.vy[ti], vx = -s * HYP.vx;
+    return { type, side, ti, T, h0, vy0: vy, vx0: vx,
+      pos(t) { const tt = Math.min(t, T); return { x: x0 + vx * tt, y: GROUND_Y - (h0 + vy * tt - G * tt * tt / 2), landed: t >= T }; } };
+  }
+  const h0 = WALLB.h[ti];
+  const vy = -(h0 - R - G * T * T / 2) / T;     // initial vertical velocity (+ = up) that lands at exactly T
+  const vx = -s * WALLB.vx;
+  const tWall = (START_DIST - R) / WALLB.vx;      // contact with the wall (after the freeze)
+  return { type, side, ti, T, h0, vy0: vy, vx0: vx, tWall,
+    pos(t) {
+      const tt = Math.min(t, T);
+      const x = tt < tWall ? x0 + vx * tt : (x0 + vx * tWall) - vx * WALLB.e * (tt - tWall);
+      return { x, y: GROUND_Y - (h0 + vy * tt - G * tt * tt / 2), landed: t >= T };
+    } };
+}
+
+// ---------- state ----------
+const S = {
+  participantId: 'anon', sessionId: Math.random().toString(36).slice(2, 10), sessionStartIso: new Date().toISOString(),
+  mode: '1b', reps: 2, nBlocks: 2, doPractice: true, doQuiz: true,
+  feedbackMode: 'none',   // none | practice | training | all
+  nTraining: 16,
+  colorOf: Math.random() < 0.5 ? { hyp: 'yellow', wall: 'purple' } : { hyp: 'purple', wall: 'yellow' },
+  phases: [], phaseIdx: 0, trialIdx: 0, globalTrial: 0, data: [], quizAttempts: 0, quizPassed: null,
+  state: 'setup',
+};
+let TR = null, paused = false, pendingRestarts = 0;
+const app = document.getElementById('app');
+const shuffle = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const mean = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN;
+const fmt = (v, d = 0) => Number.isFinite(v) ? v.toFixed(d) : '—';
+function pTimeout(fn, ms) { setTimeout(function c() { if (paused) setTimeout(c, 100); else fn(); }, ms); }
+
+// ---------- trial lists ----------
+function testTrials() {
+  const list = [];
+  if (S.mode === '1a') {
+    for (const type of ['hyp', 'wall']) for (let ti = 0; ti < 4; ti++) for (const side of ['L', 'R'])
+      for (let r = 0; r < S.reps; r++) list.push({ balls: [{ type, side, ti }] });
+  } else {
+    for (let th = 0; th < 4; th++) for (let tw = 0; tw < 4; tw++) for (const hypSide of ['L', 'R'])
+      for (let r = 0; r < S.reps; r++)
+        list.push({ balls: [{ type: 'hyp', side: hypSide, ti: th }, { type: 'wall', side: hypSide === 'L' ? 'R' : 'L', ti: tw }] });
+  }
+  return list;
+}
+function splitBlocks(list) {
+  if (S.mode === '1a') {
+    // paper: in 1a each block shows balls on one side only; side order random
+    const order = shuffle(['L', 'R']);
+    return order.map((side) => shuffle(list.filter((t) => t.balls[0].side === side)));
+  }
+  const sh = shuffle(list), per = Math.ceil(sh.length / S.nBlocks), out = [];
+  for (let b = 0; b < S.nBlocks; b++) out.push(sh.slice(b * per, (b + 1) * per));
+  return out.filter((b) => b.length);
+}
+function randomTrials(n) { return shuffle(testTrials()).slice(0, n); }
+
+function buildPhases() {
+  const ph = [];
+  const seenTest = S.mode === '2';
+  const fbPractice = S.feedbackMode !== 'none';
+  if (S.doPractice) {
+    ph.push({ name: 'practice_seen', label: 'Practice: watch', trials: randomTrials(4), seen: true, feedback: fbPractice });
+    if (!seenTest) ph.push({ name: 'practice_imagine', label: 'Practice: imagine', trials: randomTrials(4), seen: false, feedback: fbPractice });
+  }
+  if (S.doQuiz) ph.push({ name: 'quiz' });
+  if ((S.feedbackMode === 'training' || S.feedbackMode === 'all') && S.nTraining > 0) {
+    const pool = []; while (pool.length < S.nTraining) pool.push(...shuffle(testTrials()));
+    ph.push({ name: 'training', label: 'Training', trials: pool.slice(0, S.nTraining), seen: seenTest, feedback: true });
+  }
+  splitBlocks(testTrials()).forEach((trials, i, arr) =>
+    ph.push({ name: 'test', label: `Block ${i + 1} of ${arr.length}`, block: i + 1, nBlocks: arr.length, trials, seen: seenTest,
+      feedback: S.feedbackMode === 'all' }));
+  return ph;
+}
+
+// ---------- drawing ----------
+let canvas, ctx;
+function drawScene(balls, t, markers) {
+  ctx.fillStyle = '#cfe6f5'; ctx.fillRect(0, 0, W, H);                 // background
+  ctx.fillStyle = '#4caf50'; ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y); // ground
+  ctx.fillStyle = '#8a8a8a'; ctx.fillRect(WALL_X - WALL_HALF, 0, WALL_HALF * 2, GROUND_Y); // wall
+  (balls || []).forEach((b) => {
+    const p = b.pos(Math.max(0, t));
+    ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, Math.PI * 2);
+    ctx.fillStyle = COLORS[S.colorOf[b.type]]; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.stroke();
+  });
+  // feedback: where each ball was at the moment of the key press
+  (markers || []).forEach((m) => {
+    ctx.beginPath(); ctx.arc(m.x, m.y, R + 6, 0, Math.PI * 2);
+    ctx.lineWidth = 4; ctx.setLineDash([6, 5]); ctx.strokeStyle = COLORS[S.colorOf[m.type]]; ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#1c1c1a'; ctx.font = '600 15px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('you pressed', m.x, m.y - R - 14);
+  });
+}
+
+// ---------- input ----------
+function evtTime(e) { const now = performance.now(), t = e && e.timeStamp; return (t > 0 && Math.abs(now - t) < 1000) ? t : now; }
+document.addEventListener('keydown', (e) => {
+  const k = (e.key || '').toLowerCase();
+  if (k === 'p' || k === 'escape') { e.preventDefault(); togglePause(); return; }
+  if ((k === ' ' || k === 'enter') && S.state === 'screen') { const b = document.getElementById('go'); if (b) { e.preventDefault(); b.click(); } return; }
+  if (!KEYS[k] || e.repeat) return;
+  e.preventDefault();
+  if (S.state !== 'trial' || !TR || paused) return;
+  const t = evtTime(e);
+  if (TR.onset === null) { TR.anticipations++; return; }
+  TR.presses.push({ side: KEYS[k], rt: t - TR.onset });
+  const sides = new Set(TR.presses.map((p) => p.side));
+  if (sides.size >= TR.balls.length && !TR.ending && TR.allowEarlyEnd) { TR.ending = true; setTimeout(() => endTrial(false), 300); }
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden && !paused && ['trial', 'between'].includes(S.state)) togglePause(); });
+
+// ---------- task screen ----------
+function renderTask(label) {
+  app.innerHTML = `
+    <div class="topbar"><h1 style="margin:0;">Imagined Objects Tracking</h1><div id="counter"></div></div>
+    <div id="stage-wrap"><canvas id="cv" width="${W}" height="${H}"></canvas></div>
+    <div id="prompt"></div>
+    <div class="controls">
+      <button class="btn" id="pause-btn">Pause (P)</button>
+      <button class="btn danger" id="end-btn">End session</button>
+    </div>
+    <div id="pause-overlay"><div class="panel" style="max-width:420px;text-align:center;">
+      <h2>Paused</h2><p class="muted">A trial interrupted by the pause will start again.</p>
+      <button class="btn primary" id="resume-btn">Resume (P)</button></div></div>`;
+  canvas = document.getElementById('cv'); ctx = canvas.getContext('2d');
+  drawScene([], 0);
+  document.getElementById('pause-btn').onclick = togglePause;
+  document.getElementById('resume-btn').onclick = togglePause;
+  document.getElementById('end-btn').onclick = endSession;
+}
+function updateCounter() {
+  const ph = S.phases[S.phaseIdx];
+  const el = document.getElementById('counter');
+  if (el) el.textContent = `${ph.label} · Trial ${Math.min(S.trialIdx + 1, ph.trials.length)} / ${ph.trials.length}`;
+}
+function setPrompt(html) { const p = document.getElementById('prompt'); if (p) p.innerHTML = html; }
+function keyHint(balls) {
+  return balls.map((b) => `<span class="swatch" style="background:${COLORS[S.colorOf[b.type]]}"></span> <kbd>${b.side === 'L' ? 'F' : 'J'}</kbd>`).join(' &nbsp; ');
+}
+
+// ---------- trial ----------
+function startTrial() {
+  const ph = S.phases[S.phaseIdx];
+  const spec = ph.trials[S.trialIdx];
+  S.state = 'trial';
+  const balls = spec.balls.map((b) => makeBall(b.type, b.side, b.ti));
+  TR = { spec, balls, seen: ph.seen, presses: [], anticipations: 0, onset: null, freezeAt: null, ending: false,
+    restarts: pendingRestarts, startIso: new Date().toISOString(), allowEarlyEnd: !ph.seen,
+    endT: ph.seen ? Math.max(...balls.map((b) => b.T)) * 1000 + 700 : null };
+  updateCounter();
+  setPrompt(ph.seen ? `Press when each ball <b>hits the ground</b>: ${keyHint(balls)}`
+                    : `Imagine the motion. Press when each ball <b>would hit the ground</b>: ${keyHint(balls)}`);
+  drawScene(balls, 0);
+  TR.timer = setTimeout(() => { if (TR && !paused) TR.raf = requestAnimationFrame(frame); }, PRESTATIC_MS);
+}
+function frame(now) {
+  if (!TR || paused || S.state !== 'trial') return;
+  if (TR.onset === null) TR.onset = now;
+  const t = (Math.max(now, performance.now()) - TR.onset) / 1000;
+  if (!TR.seen && t >= PAUSE_S) {
+    if (TR.freezeAt === null) { TR.freezeAt = t * 1000; drawScene(TR.balls, PAUSE_S); }
+  } else drawScene(TR.balls, t);
+  const ms = t * 1000;
+  if (TR.seen && ms >= TR.endT && !TR.ending) { TR.ending = true; endTrial(false); return; }
+  if (ms >= RESP_WINDOW_MS && !TR.ending) { TR.ending = true; endTrial(true); return; }
+  TR.raf = requestAnimationFrame(frame);
+}
+function abortTrial() {
+  if (!TR) return;
+  clearTimeout(TR.timer); cancelAnimationFrame(TR.raf);
+  pendingRestarts = TR.restarts + 1; TR = null;
+  if (ctx) drawScene([], 0);
+}
+function endTrial(timedOut) {
+  if (!TR) return;
+  cancelAnimationFrame(TR.raf);
+  const ph = S.phases[S.phaseIdx];
+  const bySide = {};
+  TR.balls.forEach((b) => { bySide[b.side] = b; });
+  const firstPress = (side) => { const p = TR.presses.find((q) => q.side === side); return p ? p.rt : null; };
+  const rt = { L: firstPress('L'), R: firstPress('R') };
+  const answered = ['L', 'R'].filter((s) => bySide[s] && rt[s] !== null).sort((a, b) => rt[a] - rt[b]);
+  S.globalTrial++;
+  const rec = {
+    phase: ph.name, block: ph.block || '', trial_in_phase: S.trialIdx + 1, trial_global: S.globalTrial,
+    n_balls: TR.balls.length, seen: TR.seen ? 1 : 0, timed_out: timedOut ? 1 : 0, restarts: TR.restarts,
+    anticipations: TR.anticipations, start_iso: TR.startIso, freeze_ms: TR.freezeAt,
+    two_unique_responses: TR.balls.length === 2 ? (answered.length === 2 ? 1 : 0) : '',
+  };
+  ['L', 'R'].forEach((s) => {
+    const b = bySide[s], key = s === 'L' ? 'left' : 'right';
+    rec[`${key}_type`] = b ? b.type : '';
+    rec[`${key}_color`] = b ? S.colorOf[b.type] : '';
+    rec[`${key}_true_ms`] = b ? b.T * 1000 : '';
+    rec[`${key}_h0_px`] = b ? b.h0 : '';
+    rec[`${key}_vy0_px_s`] = b ? b.vy0 : '';
+    rec[`${key}_rt_ms`] = rt[s];
+    rec[`${key}_error_ms`] = b && rt[s] !== null ? rt[s] - b.T * 1000 : null;
+    rec[`${key}_n_presses`] = TR.presses.filter((p) => p.side === s).length;
+  });
+  const ord = (i) => answered[i] ? { side: answered[i], rt: rt[answered[i]], T: bySide[answered[i]].T * 1000, type: bySide[answered[i]].type } : null;
+  const f = ord(0), sc = ord(1);
+  Object.assign(rec, {
+    first_side: f ? f.side : '', first_type: f ? f.type : '', first_rt_ms: f ? f.rt : null, first_true_ms: f ? f.T : null,
+    second_side: sc ? sc.side : '', second_type: sc ? sc.type : '', second_rt_ms: sc ? sc.rt : null, second_true_ms: sc ? sc.T : null,
+    response_gap_ms: f && sc ? sc.rt - f.rt : null,
+  });
+  rec.feedback = ph.feedback ? 1 : 0;
+  S.data.push(rec);
+  const balls = TR.balls, seen = TR.seen;
+  TR = null; pendingRestarts = 0;
+  S.state = 'between';
+  S.trialIdx++;
+  const next = () => pTimeout(() => {
+    if (S.state !== 'between') return;
+    if (S.trialIdx >= ph.trials.length) finishPhase();
+    else startTrial();
+  }, ITI_MS);
+  if (ph.feedback) showFeedback(balls, rt, seen, next);
+  else { drawScene([], 0); setPrompt(''); next(); }
+}
+
+// Feedback: replay the whole animation from the start to impact in real time, mark where each
+// ball was when its key was pressed, and report each timing error.
+function showFeedback(balls, rt, seen, done) {
+  const msg = balls.map((b) => {
+    const sw = `<span class="swatch" style="background:${COLORS[S.colorOf[b.type]]}"></span>`;
+    const who = balls.length > 1 ? `${sw} ${b.side === 'L' ? 'left' : 'right'}: ` : `${sw} `;
+    if (rt[b.side] === null) return `${who}<b>no press</b>`;
+    const err = Math.round(rt[b.side] - b.T * 1000);
+    const word = Math.abs(err) <= 50 ? 'right on time' : `${Math.abs(err)} ms ${err > 0 ? 'late' : 'early'}`;
+    return `${who}<b>${word}</b>`;
+  }).join(' &nbsp;·&nbsp; ');
+  setPrompt(`Here's what really happened… ${msg}`);
+  const tStart = 0;
+  const tEnd = Math.max(...balls.map((b) => b.T), ...balls.map((b) => (rt[b.side] || 0) / 1000)) + 0.4;
+  const markersAt = (t) => balls.filter((b) => rt[b.side] !== null && rt[b.side] / 1000 <= t)
+    .map((b) => { const p = b.pos(rt[b.side] / 1000); return { x: p.x, y: p.y, type: b.type }; });
+  let t0 = null;
+  const step = (now) => {
+    if (t0 === null) { t0 = now + 400; drawScene(balls, 0); }   // brief still frame, then replay
+    if (now < t0) { requestAnimationFrame(step); return; }
+    const t = Math.min(tEnd, tStart + (now - t0) / 1000);
+    drawScene(balls, t, markersAt(t));
+    if (t < tEnd) requestAnimationFrame(step);
+    else setTimeout(() => { drawScene([], 0); setPrompt(''); done(); }, 1600);
+  };
+  requestAnimationFrame(step);
+}
+
+// ---------- phases ----------
+function finishPhase() {
+  const ph = S.phases[S.phaseIdx];
+  if (ph.name === 'test') saveCSV(S.data.filter((d) => d.phase === 'test' && d.block === ph.block), `block${ph.block}`);
+  S.phaseIdx++; S.trialIdx = 0;
+  if (S.phaseIdx >= S.phases.length) showFinal(false);
+  else showPhaseIntro();
+}
+function instructionsHtml() {
+  const two = S.mode !== '1a';
+  return `
+    <p>You'll see a short animation of ${two ? 'two balls' : 'a ball'} in a room with a wall in the middle and
+    green ground at the bottom. The balls move as real objects would: they fall under gravity and bounce off the wall.</p>
+    ${S.mode === '2'
+      ? `<p>The animation plays all the way through. Press a key at the moment ${two ? 'each' : 'the'} ball <b>hits the ground</b>.</p>`
+      : `<p>After half a second the animation <b>freezes</b>. Keep the motion going <b>in your imagination</b>, and press a
+         key at the moment ${two ? 'each' : 'the'} ball <b>would hit the ground</b>.</p>`}
+    <p>Press <kbd>F</kbd> (left hand) for a ball <b>left</b> of the wall and <kbd>J</kbd> (right hand) for a ball
+    <b>right</b> of the wall. ${two ? 'Press each key once per trial.' : ''} Be as accurate in time as you can.</p>
+    <p class="muted">Pause any time with <kbd>P</kbd>.</p>`;
+}
+function showPhaseIntro() {
+  S.state = 'screen';
+  const ph = S.phases[S.phaseIdx];
+  if (ph.name === 'quiz') return showQuiz();
+  let body;
+  if (ph.name === 'practice_seen') body = `<h2>Practice 1: watch</h2>${instructionsHtml()}
+    <p>First, a few practice trials where the animation <b>plays to the end</b>. Press when you <b>see</b> each ball touch the ground.</p>`;
+  else if (ph.name === 'practice_imagine') body = `<h2>Practice 2: imagine</h2>
+    <p>Now the animation will <b>freeze after half a second</b>, as in the real task. Continue the motion in your mind and
+    press when each ball would hit the ground.${ph.feedback ? ' After each trial you\'ll see how the balls really moved.' : ''}</p>`;
+  else if (ph.name === 'training') body = `<h2>Training</h2>
+    <p>${ph.trials.length} trials like the real task. After each one you'll see how the balls really moved, where they
+    were when you pressed, and how early or late you were. Use it to improve your timing.</p>`;
+  else if (ph.block === 1) body = `<h2>Main task</h2>${instructionsHtml()}
+    <p>${S.feedbackMode === 'all' ? 'You will keep getting feedback after each trial.' : 'From now on there is no feedback.'}
+    ${ph.label} · ${ph.trials.length} trials.</p>`;
+  else body = `<h2>Break</h2><p>Block ${ph.block - 1} is done and its data has been saved. Take a short break.</p>
+    <p>Next: ${ph.label} · ${ph.trials.length} trials.</p>`;
+  app.innerHTML = `<div class="panel" style="max-width:640px;margin:30px auto;">${body}
+    <button class="btn primary" id="go">Start (Space)</button></div>`;
+  document.getElementById('go').onclick = () => {
+    renderTask(); S.state = 'between';
+    pTimeout(() => { if (S.state === 'between') startTrial(); }, 600);
+  };
+}
+
+// ---------- quiz (paper: 4 multiple-choice questions; goal, termination, accuracy, key mapping) ----------
+const QUIZ = () => [
+  { q: 'What is your goal on each trial?', a: [
+    ['Press when each ball hits the ground', true], ['Press when each ball hits the wall', false], ['Press as fast as possible', false]] },
+  { q: 'When does the animation stop?', a: S.mode === '2'
+    ? [['It plays until the balls hit the ground', true], ['It freezes after half a second', false], ['When I press a key', false]]
+    : [['It freezes after about half a second, before the balls land', true], ['It plays until the balls hit the ground', false], ['When I press a key', false]] },
+  { q: 'How do you get the most accurate answers?', a: S.mode === '2'
+    ? [['Press exactly when I see each ball touch the ground', true], ['Press both keys at once', false], ['Guess a fixed time', false]]
+    : [['Keep imagining the balls moving and press when each would land', true], ['Press both keys at once right after the freeze', false], ['Wait a fixed time and press', false]] },
+  { q: 'Which key do you press for a ball to the RIGHT of the wall?', a: [['J', true], ['F', false], ['Space', false]] },
+];
+function showQuiz() {
+  S.state = 'screen';
+  const qs = QUIZ();
+  app.innerHTML = `<div class="panel" style="max-width:640px;margin:30px auto;">
+    <h2>Quick check</h2><p class="muted">Answer all four to continue.</p>
+    ${qs.map((x, i) => `<div class="quiz-q"><b>${i + 1}. ${x.q}</b>
+      ${shuffle(x.a.map((a, j) => [a, j])).map(([a, j]) => `<label><input type="radio" name="q${i}" value="${a[1] ? 1 : 0}"> ${a[0]}</label>`).join('')}</div>`).join('')}
+    <div class="err" id="qerr"></div>
+    <button class="btn primary" id="qsubmit">Submit</button></div>`;
+  document.getElementById('qsubmit').onclick = () => {
+    const ans = qs.map((_, i) => document.querySelector(`input[name=q${i}]:checked`));
+    if (ans.some((a) => !a)) { document.getElementById('qerr').textContent = 'Please answer every question.'; return; }
+    S.quizAttempts++;
+    const ok = ans.every((a) => a.value === '1');
+    if (S.quizPassed === null || !ok) S.quizPassed = ok && S.quizAttempts === 1;
+    if (ok) { S.phaseIdx++; showPhaseIntro(); }
+    else {
+      app.innerHTML = `<div class="panel" style="max-width:640px;margin:30px auto;"><h2>Not quite</h2>
+        <p>At least one answer was wrong. Here are the instructions again.</p>${instructionsHtml()}
+        <button class="btn primary" id="go">Try the questions again</button></div>`;
+      document.getElementById('go').onclick = showQuiz;
+    }
+  };
+}
+
+// ---------- pause / end ----------
+function togglePause() {
+  if (!['trial', 'between'].includes(S.state)) return;
+  const ov = document.getElementById('pause-overlay');
+  if (!paused) {
+    paused = true;
+    if (S.state === 'trial') { abortTrial(); S.state = 'between'; S.resume = true; }
+    ov.classList.add('show');
+  } else {
+    paused = false; ov.classList.remove('show');
+    if (S.resume) { S.resume = false; setTimeout(() => { if (S.state === 'between' && !paused) startTrial(); }, 500); }
+  }
+}
+function endSession() {
+  if (!['trial', 'between'].includes(S.state)) return;
+  if (!confirm('End the session now? Data collected so far will be saved.')) return;
+  if (TR) { clearTimeout(TR.timer); cancelAnimationFrame(TR.raf); TR = null; }
+  paused = false;
+  const ph = S.phases[S.phaseIdx];
+  if (ph && ph.name === 'test') saveCSV(S.data.filter((d) => d.phase === 'test' && d.block === ph.block), `block${ph.block}_partial`);
+  showFinal(true);
+}
+
+// ---------- data ----------
+const COLS = ['participant_id', 'session_id', 'session_start_iso', 'task_version', 'mode', 'reps_per_condition',
+  'feedback_mode', 'n_training', 'gravity_px_s2', 'ball_radius_px', 'pause_ms', 'color_hyperbole', 'color_wall', 'quiz_passed_first_try', 'quiz_attempts',
+  'phase', 'block', 'trial_in_phase', 'trial_global', 'n_balls', 'seen',
+  'left_type', 'left_color', 'left_true_ms', 'left_h0_px', 'left_vy0_px_s', 'left_rt_ms', 'left_error_ms', 'left_n_presses',
+  'right_type', 'right_color', 'right_true_ms', 'right_h0_px', 'right_vy0_px_s', 'right_rt_ms', 'right_error_ms', 'right_n_presses',
+  'first_side', 'first_type', 'first_rt_ms', 'first_true_ms', 'second_side', 'second_type', 'second_rt_ms', 'second_true_ms',
+  'response_gap_ms', 'two_unique_responses', 'feedback', 'timed_out', 'anticipations', 'restarts', 'freeze_ms', 'start_iso'];
+function csvCell(v) {
+  if (v === null || v === undefined || (typeof v === 'number' && !Number.isFinite(v))) return '';
+  if (typeof v === 'number' && !Number.isInteger(v)) v = v.toFixed(1);
+  const s = String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function buildCSV(rows) {
+  const base = { participant_id: S.participantId, session_id: S.sessionId, session_start_iso: S.sessionStartIso,
+    task_version: TASK_VERSION, mode: S.mode, reps_per_condition: S.reps,
+    feedback_mode: S.feedbackMode, n_training: ['training', 'all'].includes(S.feedbackMode) ? S.nTraining : 0, gravity_px_s2: G, ball_radius_px: R,
+    pause_ms: S.mode === '2' ? '' : PAUSE_S * 1000, color_hyperbole: S.colorOf.hyp, color_wall: S.colorOf.wall,
+    quiz_passed_first_try: S.quizPassed === null ? '' : (S.quizPassed ? 1 : 0), quiz_attempts: S.quizAttempts };
+  return [COLS.join(','), ...rows.map((r) => COLS.map((c) => csvCell(c in r ? r[c] : base[c])).join(','))].join('\n');
+}
+function saveCSV(rows, tag) {
+  if (!rows.length) return;
+  const url = URL.createObjectURL(new Blob([buildCSV(rows)], { type: 'text/csv' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = `iot_${S.mode}_${S.participantId.replace(/[^A-Za-z0-9_-]/g, '_')}_${S.sessionId}_${tag}.csv`;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  try { localStorage.setItem('iot_backup_' + S.sessionId, buildCSV(S.data)); } catch (e) {}
+}
+window.addEventListener('beforeunload', (e) => { if (['trial', 'between', 'screen'].includes(S.state)) { e.preventDefault(); e.returnValue = ''; } });
+
+
+// ---------- end-of-session plot: response time vs true impact time ----------
+function rtChartSVG(series) {
+  const Wc = 560, Hc = 380, ml = 58, mr = 16, mt = 40, mb = 48;
+  const all = series.flatMap((s) => s.points.map((p) => p.y));
+  if (!all.length) return '';
+  const x0 = 0.9, x1 = 1.7;
+  const y0 = Math.min(0.8, Math.floor(Math.min(...all) * 2) / 2), y1 = Math.max(1.8, Math.ceil(Math.max(...all) * 2) / 2);
+  const X = (v) => ml + (v - x0) / (x1 - x0) * (Wc - ml - mr), Y = (v) => mt + (1 - (v - y0) / (y1 - y0)) * (Hc - mt - mb);
+  let g = '';
+  for (let v = Math.ceil(y0 * 2) / 2; v <= y1 + 1e-9; v += 0.5)
+    g += `<line x1="${ml}" x2="${Wc - mr}" y1="${Y(v)}" y2="${Y(v)}" stroke="#e4e3df"/><text x="${ml - 8}" y="${Y(v) + 4}" text-anchor="end" font-size="12" fill="#5d5c57">${v.toFixed(1)}</text>`;
+  TRUE_T.forEach((v) => { g += `<text x="${X(v)}" y="${Hc - mb + 18}" text-anchor="middle" font-size="12" fill="#5d5c57">${v.toFixed(1)}</text>`; });
+  g += `<text x="${(ml + Wc - mr) / 2}" y="${Hc - 8}" text-anchor="middle" font-size="12" fill="#5d5c57">True impact time (s)</text>`;
+  g += `<text transform="translate(14 ${(mt + Hc - mb) / 2}) rotate(-90)" text-anchor="middle" font-size="12" fill="#5d5c57">Response time (s)</text>`;
+  const lo = Math.max(x0, y0), hi = Math.min(x1, y1);
+  g += `<line x1="${X(lo)}" y1="${Y(lo)}" x2="${X(hi)}" y2="${Y(hi)}" stroke="#8a8984" stroke-width="1.5" stroke-dasharray="5 5"/>`;
+  g += `<text x="${X(hi) - 4}" y="${Y(hi) + 16}" text-anchor="end" font-size="11" fill="#5d5c57">perfect timing</text>`;
+  series.forEach((s, si) => {
+    const jit = (si - (series.length - 1) / 2) * 0.025;
+    s.points.forEach((p) => { g += `<circle cx="${X(p.x + jit + (Math.random() - 0.5) * 0.02)}" cy="${Y(p.y)}" r="3" fill="${s.color}" opacity="0.22"/>`; });
+    const m = TRUE_T.map((T) => {
+      const ys = s.points.filter((p) => Math.abs(p.x - T) < 1e-6).map((p) => p.y);
+      if (!ys.length) return null;
+      const mu = mean(ys), se = ys.length > 1 ? Math.sqrt(ys.reduce((a, y) => a + (y - mu) ** 2, 0) / (ys.length - 1) / ys.length) : 0;
+      return { T, mu, se, n: ys.length };
+    }).filter(Boolean);
+    g += `<polyline points="${m.map((d) => `${X(d.T + jit)},${Y(d.mu)}`).join(' ')}" fill="none" stroke="${s.color}" stroke-width="2"/>`;
+    m.forEach((d) => {
+      g += `<line x1="${X(d.T + jit)}" x2="${X(d.T + jit)}" y1="${Y(d.mu - d.se)}" y2="${Y(d.mu + d.se)}" stroke="${s.color}" stroke-width="2"/>`;
+      g += `<circle cx="${X(d.T + jit)}" cy="${Y(d.mu)}" r="6" fill="${s.color}" stroke="#fff" stroke-width="2"><title>${s.name}, true ${d.T.toFixed(1)} s: mean ${(d.mu * 1000).toFixed(0)} ms (n=${d.n})</title></circle>`;
+    });
+  });
+  const leg = series.map((s, i) => `<g transform="translate(${ml + 6 + i * 150} 16)"><circle r="6" cx="6" cy="0" fill="${s.color}"/><text x="18" y="4" font-size="13" fill="#1c1c1a">${s.name}</text></g>`).join('');
+  return `<svg viewBox="0 0 ${Wc} ${Hc}" style="width:100%;max-width:${Wc}px;display:block;margin:8px auto;" role="img" aria-label="Response time versus true impact time">${g}${leg}</svg>
+    <p class="muted" style="font-size:13px;text-align:center;margin-top:0">Large dots: mean ± SEM per true impact time · small dots: single trials</p>`;
+}
+
+// ---------- final screen: subjective impact time by true time and response order ----------
+function showFinal(early) {
+  S.state = 'done';
+  const test = S.data.filter((d) => d.phase === 'test' && !d.timed_out);
+  let table = '';
+  if (S.mode === '1a') {
+    const rows = TRUE_T.map((T) => {
+      const xs = test.map((d) => d.left_rt_ms !== null && d.left_true_ms === T * 1000 ? d.left_rt_ms : (d.right_rt_ms !== null && d.right_true_ms === T * 1000 ? d.right_rt_ms : null)).filter((x) => x !== null);
+      return `<tr><td>${T.toFixed(1)} s</td><td>${fmt(mean(xs))}</td><td>${xs.length}</td></tr>`;
+    }).join('');
+    const pts = [];
+    test.forEach((d) => ['left', 'right'].forEach((k) => {
+      if (d[`${k}_type`] && d[`${k}_rt_ms`] !== null) pts.push({ x: d[`${k}_true_ms`] / 1000, y: d[`${k}_rt_ms`] / 1000 });
+    }));
+    table = rtChartSVG([{ name: 'Response', color: '#2a78d6', points: pts }]) +
+      `<table><tr><th>True impact time</th><th>Mean response (ms)</th><th>n</th></tr>${rows}</table>`;
+  } else {
+    const valid = test.filter((d) => d.two_unique_responses === 1);
+    const rows = TRUE_T.map((T) => {
+      const a = valid.filter((d) => d.first_true_ms === T * 1000).map((d) => d.first_rt_ms);
+      const b = valid.filter((d) => d.second_true_ms === T * 1000).map((d) => d.second_rt_ms);
+      return `<tr><td>${T.toFixed(1)} s</td><td>${fmt(mean(a))}</td><td>${fmt(mean(b))}</td></tr>`;
+    }).join('');
+    table = rtChartSVG([
+      { name: '1st response', color: '#2a78d6', points: valid.map((d) => ({ x: d.first_true_ms / 1000, y: d.first_rt_ms / 1000 })) },
+      { name: '2nd response', color: '#eb6834', points: valid.map((d) => ({ x: d.second_true_ms / 1000, y: d.second_rt_ms / 1000 })) },
+    ]) + `<table><tr><th>True impact time of the ball</th><th>1st response (ms)</th><th>2nd response (ms)</th></tr>${rows}</table>
+      <p class="muted">Mean gap between first and second press: <b>${fmt(mean(valid.map((d) => d.response_gap_ms)))} ms</b>
+      (${valid.length} trials with two responses).</p>`;
+  }
+  app.innerHTML = `<div class="panel" style="margin-top:20px;">
+    <h2>Done${early ? ' (ended early)' : ''}. Thank you!</h2>
+    <p>All data (practice and test) has been downloaded as one file.</p>
+    ${test.length ? table : '<p>No test trials were completed.</p>'}
+    <div class="row"><button class="btn primary" id="dl">Download all data again</button></div>
+    <p class="muted" style="font-size:13px;">Session ${S.sessionId} · mode ${S.mode}</p></div>`;
+  document.getElementById('dl').onclick = () => saveCSV(S.data, 'ALL');
+  saveCSV(S.data, 'ALL');
+}
+
+// ---------- setup ----------
+function showSetup() {
+  S.state = 'setup';
+  app.innerHTML = `<div class="panel">
+    <p style="margin:0 0 8px;font-size:14px;"><a href="../index.html" style="color:var(--accent);text-decoration:none;">← All experiments</a></p>
+    <h1>Imagined Objects Tracking</h1>
+    <p class="muted">After Balaban &amp; Ullman (2025), <i>Nature Communications</i> 16:5899, Experiment 1.
+    Balls move for 0.5 s and then freeze; participants continue the motion in their mind and press
+    <kbd>F</kbd> / <kbd>J</kbd> when each ball would hit the ground.</p>
+    <div class="row"><label for="pid">Participant ID</label><input type="text" id="pid" placeholder="e.g. P01" autocomplete="off"></div>
+    <div class="row"><label for="mode">Version</label>
+      <select id="mode">
+        <option value="1b" selected>Exp 1b — two balls, imagined (main)</option>
+        <option value="1a">Exp 1a — one ball, imagined</option>
+        <option value="2">Exp 2 — two balls, seen to impact (perception control)</option>
+      </select></div>
+    <div class="row"><label for="reps">Repetitions per condition</label><input type="number" id="reps" min="1" max="10" value="2">
+      <span class="muted" id="ntr"></span></div>
+    <div class="row"><label><input type="checkbox" id="prac" checked> Practice trials (4 watched + 4 imagined)</label></div>
+    <div class="row"><label><input type="checkbox" id="quiz" checked> Comprehension quiz</label></div>
+    <div class="row"><label for="fbm">Feedback</label>
+      <select id="fbm">
+        <option value="none" selected>None (as in the paper)</option>
+        <option value="practice">Practice trials only</option>
+        <option value="training">Practice + a training block before the test</option>
+        <option value="all">On every trial, test included</option>
+      </select>
+      <label for="ntrain">Training trials</label><input type="number" id="ntrain" min="1" max="200" value="${S.nTraining}"></div>
+    <p class="muted" style="font-size:13px;margin:0">Feedback replays the whole animation from the start to impact, marks where each
+    ball was at the key press, and reports the error in ms.</p>
+    <div class="err" id="err"></div>
+    <button class="btn primary" id="start">Start</button></div>`;
+  const upd = () => {
+    const m = document.getElementById('mode').value, r = parseInt(document.getElementById('reps').value, 10) || 0;
+    const n = m === '1a' ? 16 * r : 32 * r;
+    document.getElementById('ntr').textContent = `→ ${n} test trials in 2 blocks${n === 64 ? ' (as in the paper)' : ''}`;
+  };
+  document.getElementById('mode').onchange = () => {
+    document.getElementById('reps').value = document.getElementById('mode').value === '1a' ? 4 : 2; upd();
+  };
+  document.getElementById('reps').oninput = upd; upd();
+  document.getElementById('start').onclick = () => {
+    const reps = parseInt(document.getElementById('reps').value, 10);
+    if (!(reps >= 1)) { document.getElementById('err').textContent = 'Repetitions must be at least 1.'; return; }
+    S.participantId = document.getElementById('pid').value.trim() || 'anon';
+    S.mode = document.getElementById('mode').value; S.reps = reps;
+    S.doPractice = document.getElementById('prac').checked; S.doQuiz = document.getElementById('quiz').checked;
+    S.feedbackMode = document.getElementById('fbm').value;
+    S.nTraining = Math.max(1, parseInt(document.getElementById('ntrain').value, 10) || 16);
+    S.sessionStartIso = new Date().toISOString();
+    S.phases = buildPhases(); S.phaseIdx = 0; S.trialIdx = 0;
+    showPhaseIntro();
+  };
+}
+showSetup();
+</script>
+</body>
+</html>

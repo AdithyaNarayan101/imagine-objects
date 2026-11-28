@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Imagined Impact Judgment</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg: #f4f4f1; --panel: #ffffff; --ink: #1c1c1a; --ink2: #5d5c57; --line: #dddcd6; --accent: #2a62c9; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding: 16px; }
+  #app { max-width: 860px; margin: 0 auto; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px 26px; }
+  h1 { font-size: 22px; margin: 0 0 10px; } h2 { font-size: 19px; margin: 0 0 10px; }
+  p, li { line-height: 1.55; }
+  .muted { color: var(--ink2); }
+  .btn { font: inherit; font-size: 15px; padding: 9px 18px; border-radius: 8px; border: 1px solid var(--line);
+    background: #fff; color: var(--ink); cursor: pointer; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.danger { color: #b3261e; border-color: #e8c4c1; }
+  kbd { font-family: inherit; border: 1px solid #bbb; border-bottom-width: 3px; border-radius: 5px; padding: 0 7px; background: #fafafa; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+  label { font-size: 14px; color: var(--ink2); }
+  input[type=text], input[type=number], select { font: inherit; font-size: 14px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 6px; }
+  input[type=number] { width: 80px; }
+  .err { color: #b3261e; min-height: 20px; font-size: 14px; }
+  .topbar { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+  #counter { color: var(--accent); font-weight: 600; }
+  #stage-wrap { width: 100%; max-width: 800px; margin: 0 auto; }
+  canvas { width: 100%; height: auto; display: block; border-radius: 8px; border: 1px solid var(--line); }
+  #prompt { text-align: center; min-height: 26px; margin: 10px 0; color: var(--ink2); }
+  .controls { display: flex; justify-content: center; gap: 12px; margin-top: 6px; flex-wrap: wrap; }
+  #pause-overlay { position: fixed; inset: 0; background: rgba(20,20,18,.75); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
+  #pause-overlay.show { display: flex; }
+  .quiz-q { margin: 14px 0; } .quiz-q label { display: block; color: var(--ink); margin: 4px 0; font-size: 15px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; } th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: center; }
+  th { color: var(--ink2); font-weight: 500; }
+  .swatch { display: inline-block; width: 13px; height: 13px; border-radius: 50%; vertical-align: -1px; border: 1px solid #0004; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+// =====================================================================
+//  Imagined Impact Judgment — variant of Balaban & Ullman (2025), Nat Commun 16:5899, Exp. 1
+//  Same scenes (1 or 2 balls, motion freezes after 0.5 s). Instead of pressing at impact, a flash
+//  marks each ball's landing spot at the true impact time + an offset (early / on time / late).
+//  Participants judge each flash. Question: is the serial bottleneck in reporting, or in the
+//  imagined motion itself? If simulation is serial, judgments for one of two balls should be
+//  biased (flashes look "early") and less precise than for a single ball.
+// =====================================================================
+const TASK_VERSION = 'iij-v1';
+
+// ---------- scene & physics (pixels, seconds) ----------
+const W = 800, H = 620, GROUND_Y = 560;       // ground surface at y = 560 (canvas coords)
+const WALL_X = 400, WALL_HALF = 6;
+const G = 350;            // px/s^2 — recovered from the paper's cannonball parameters
+const R = 20;             // ball radius (px) — idem
+const START_DIST = 185;   // ball centre to wall surface at onset (paper: 185 px)
+const PAUSE_S = 0.5;      // animation freezes after 0.5 s
+const TRUE_T = [1.0, 1.2, 1.4, 1.6];
+// cannonball ("hyperbole") ball: up and toward the centre, never reaches the wall (paper values)
+const HYP = { h: [100, 140, 60, 180], vy: [95, 110, 216, 180], vx: 100 };
+// wall ball: toward the wall at 280 px/s, bounces off it after the freeze (paper heights; vy solved)
+const WALLB = { h: [280, 480, 400, 440], vx: 280, e: 0.6 };
+const COLORS = { yellow: '#f2c200', purple: '#8e44ad' };
+
+const PRESTATIC_MS = 500;   // balls shown still before motion starts
+const ITI_MS = 900;
+const FLASH_MS = 100;        // flash duration
+const POST_FLASH_MS = 500;   // wait after the last flash before asking
+const RESP_KEYS = { '1': 'early', '2': 'ontime', '3': 'late' };
+const RESP_LABEL = { early: 'Too early', ontime: 'On time', late: 'Too late' };
+
+// ball state at time t (s) since motion onset; returns {x, y, landed}
+function makeBall(type, side, ti) {
+  const s = side === 'L' ? -1 : 1;
+  const x0 = WALL_X + s * (WALL_HALF + START_DIST);
+  const T = TRUE_T[ti];
+  if (type === 'hyp') {
+    const h0 = HYP.h[ti], vy = HYP.vy[ti], vx = -s * HYP.vx;
+    return { type, side, ti, T, h0, vy0: vy, vx0: vx,
+      pos(t) { const tt = Math.min(t, T); return { x: x0 + vx * tt, y: GROUND_Y - (h0 + vy * tt - G * tt * tt / 2), landed: t >= T }; } };
+  }
+  const h0 = WALLB.h[ti];
+  const vy = -(h0 - R - G * T * T / 2) / T;     // initial vertical velocity (+ = up) that lands at exactly T
+  const vx = -s * WALLB.vx;
+  const tWall = (START_DIST - R) / WALLB.vx;      // contact with the wall (after the freeze)
+  return { type, side, ti, T, h0, vy0: vy, vx0: vx, tWall,
+    pos(t) {
+      const tt = Math.min(t, T);
+      const x = tt < tWall ? x0 + vx * tt : (x0 + vx * tWall) - vx * WALLB.e * (tt - tWall);
+      return { x, y: GROUND_Y - (h0 + vy * tt - G * tt * tt / 2), landed: t >= T };
+    } };
+}
+
+// ---------- state ----------
+const S = {
+  participantId: 'anon', sessionId: Math.random().toString(36).slice(2, 10), sessionStartIso: new Date().toISOString(),
+  offsets: [-300, 0, 300], reps1: 3, reps2: 2, nBlocks: 2, mixing: 'interleaved', seenMode: false,
+  doPractice: true, testFeedback: false,
+  colorOf: Math.random() < 0.5 ? { hyp: 'yellow', wall: 'purple' } : { hyp: 'purple', wall: 'yellow' },
+  phases: [], phaseIdx: 0, trialIdx: 0, globalTrial: 0, data: [], state: 'setup',
+};
+let TR = null, paused = false, pendingRestarts = 0;
+const app = document.getElementById('app');
+const shuffle = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const mean = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN;
+const fmt = (v, d = 0) => Number.isFinite(v) ? v.toFixed(d) : '—';
+function pTimeout(fn, ms) { setTimeout(function c() { if (paused) setTimeout(c, 100); else fn(); }, ms); }
+
+// ---------- trial lists ----------
+// Offsets are balanced separately for every "ball slot" (single ball; hyperbole ball in pairs; wall ball in pairs).
+function balancedOffsets(n) {
+  const out = [];
+  while (out.length < n) out.push(...shuffle(S.offsets));
+  return shuffle(out.slice(0, n));
+}
+function oneBallConfigs(reps) {
+  const l = [];
+  for (const type of ['hyp', 'wall']) for (let ti = 0; ti < 4; ti++) for (const side of ['L', 'R'])
+    for (let r = 0; r < reps; r++) l.push({ n: 1, balls: [{ type, side, ti }] });
+  const off = balancedOffsets(l.length);
+  l.forEach((t, i) => { t.balls[0].offset = off[i]; });
+  return l;
+}
+function twoBallConfigs(reps) {
+  const l = [];
+  for (let th = 0; th < 4; th++) for (let tw = 0; tw < 4; tw++) for (const hs of ['L', 'R']) for (let r = 0; r < reps; r++)
+    l.push({ n: 2, balls: [{ type: 'hyp', side: hs, ti: th }, { type: 'wall', side: hs === 'L' ? 'R' : 'L', ti: tw }] });
+  const oh = balancedOffsets(l.length), ow = balancedOffsets(l.length);
+  l.forEach((t, i) => { t.balls[0].offset = oh[i]; t.balls[1].offset = ow[i]; });
+  return l;
+}
+function buildPhases() {
+  const ph = [];
+  if (S.doPractice) {
+    const p1 = shuffle([...oneBallConfigs(1), ...twoBallConfigs(1)]).slice(0, 4);
+    ph.push({ name: 'practice_seen', label: 'Practice: watch', trials: p1, seen: true, feedback: true });
+    if (!S.seenMode) {
+      const p2 = shuffle([...shuffle(oneBallConfigs(1)).slice(0, 3), ...shuffle(twoBallConfigs(1)).slice(0, 3)]);
+      ph.push({ name: 'practice_imagine', label: 'Practice: imagine', trials: p2, seen: false, feedback: true });
+    }
+  }
+  const one = oneBallConfigs(S.reps1), two = twoBallConfigs(S.reps2);
+  let blocks;
+  if (S.mixing === 'blocked') {
+    // alternate one-ball and two-ball blocks; half of each in each half of the session
+    const half = (a) => { const s = shuffle(a), m = Math.ceil(s.length / 2); return [s.slice(0, m), s.slice(m)]; };
+    const [o1, o2] = half(one), [t1, t2] = half(two);
+    blocks = Math.random() < 0.5 ? [o1, t1, o2, t2] : [t1, o1, t2, o2];
+    blocks = blocks.filter((b) => b.length);
+  } else {
+    const all = shuffle([...one, ...two]), per = Math.ceil(all.length / S.nBlocks);
+    blocks = []; for (let b = 0; b < S.nBlocks; b++) blocks.push(all.slice(b * per, (b + 1) * per));
+    blocks = blocks.filter((b) => b.length);
+  }
+  blocks.forEach((trials, i) => ph.push({ name: 'test', label: `Block ${i + 1} of ${blocks.length}`, block: i + 1,
+    nBlocks: blocks.length, trials, seen: S.seenMode, feedback: S.testFeedback }));
+  return ph;
+}
+
+// ---------- drawing ----------
+let canvas, ctx;
+function drawScene(balls, t, flashes, highlightSide) {
+  ctx.fillStyle = '#cfe6f5'; ctx.fillRect(0, 0, W, H);                 // background
+  ctx.fillStyle = '#4caf50'; ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y); // ground
+  ctx.fillStyle = '#8a8a8a'; ctx.fillRect(WALL_X - WALL_HALF, 0, WALL_HALF * 2, GROUND_Y); // wall
+  (balls || []).forEach((b) => {
+    const p = b.pos(Math.max(0, t));
+    ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, Math.PI * 2);
+    ctx.fillStyle = COLORS[S.colorOf[b.type]]; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.stroke();
+    if (highlightSide === b.side) {
+      ctx.beginPath(); ctx.arc(p.x, p.y, R + 9, 0, Math.PI * 2);
+      ctx.lineWidth = 4; ctx.strokeStyle = '#1c1c1a'; ctx.setLineDash([6, 5]); ctx.stroke(); ctx.setLineDash([]);
+    }
+  });
+  (flashes || []).forEach((f) => {              // impact flash at the ball's landing spot
+    ctx.beginPath(); ctx.arc(f.x, GROUND_Y - R, R + 8, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff'; ctx.fill();
+    ctx.lineWidth = 7; ctx.strokeStyle = COLORS[S.colorOf[f.type]]; ctx.stroke();
+  });
+}
+
+// ---------- input ----------
+function evtTime(e) { const now = performance.now(), t = e && e.timeStamp; return (t > 0 && Math.abs(now - t) < 1000) ? t : now; }
+document.addEventListener('keydown', (e) => {
+  const k = (e.key || '').toLowerCase();
+  if (k === 'p' || k === 'escape') { e.preventDefault(); togglePause(); return; }
+  if ((k === ' ' || k === 'enter') && S.state === 'screen') { const b = document.getElementById('go'); if (b) { e.preventDefault(); b.click(); } return; }
+  if (RESP_KEYS[k] && S.state === 'trial' && TR && TR.asking && !paused && !e.repeat) { e.preventDefault(); answer(RESP_KEYS[k], 'key', evtTime(e)); }
+  else if (S.state === 'trial' && TR && !TR.asking && TR.onset !== null && (RESP_KEYS[k] || k === 'f' || k === 'j')) TR.strayKeys++;
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden && !paused && ['trial', 'between'].includes(S.state)) togglePause(); });
+
+// ---------- task screen ----------
+function renderTask() {
+  app.innerHTML = `
+    <div class="topbar"><h1 style="margin:0;">Imagined Impact Judgment</h1><div id="counter"></div></div>
+    <div id="stage-wrap"><canvas id="cv" width="${W}" height="${H}"></canvas></div>
+    <div id="prompt"></div>
+    <div id="answer-row" class="controls" style="visibility:hidden;">
+      <button class="btn" data-r="early"><kbd>1</kbd> Too early</button>
+      <button class="btn" data-r="ontime"><kbd>2</kbd> On time</button>
+      <button class="btn" data-r="late"><kbd>3</kbd> Too late</button>
+    </div>
+    <div class="controls" style="margin-top:14px;">
+      <button class="btn" id="pause-btn">Pause (P)</button>
+      <button class="btn danger" id="end-btn">End session</button>
+    </div>
+    <div id="pause-overlay"><div class="panel" style="max-width:420px;text-align:center;">
+      <h2>Paused</h2><p class="muted">A trial interrupted by the pause will start again.</p>
+      <button class="btn primary" id="resume-btn">Resume (P)</button></div></div>`;
+  canvas = document.getElementById('cv'); ctx = canvas.getContext('2d');
+  drawScene([], 0);
+  document.querySelectorAll('#answer-row button').forEach((b) => { b.onclick = (e) => {
+    if (S.state === 'trial' && TR && TR.asking && !paused) answer(b.dataset.r, 'click', evtTime(e)); }; });
+  document.getElementById('pause-btn').onclick = togglePause;
+  document.getElementById('resume-btn').onclick = togglePause;
+  document.getElementById('end-btn').onclick = endSession;
+}
+function updateCounter() {
+  const ph = S.phases[S.phaseIdx], el = document.getElementById('counter');
+  if (el) el.textContent = `${ph.label} · Trial ${Math.min(S.trialIdx + 1, ph.trials.length)} / ${ph.trials.length}`;
+}
+function setPrompt(html) { const p = document.getElementById('prompt'); if (p) p.innerHTML = html; }
+function showAnswerRow(on) { const r = document.getElementById('answer-row'); if (r) r.style.visibility = on ? 'visible' : 'hidden'; }
+const sideName = (s) => (s === 'L' ? 'left' : 'right');
+const swatch = (type) => `<span class="swatch" style="background:${COLORS[S.colorOf[type]]}"></span>`;
+
+// ---------- trial ----------
+function startTrial() {
+  const ph = S.phases[S.phaseIdx];
+  const spec = ph.trials[S.trialIdx];
+  S.state = 'trial';
+  const balls = spec.balls.map((b) => {
+    const m = makeBall(b.type, b.side, b.ti);
+    m.offset = b.offset;
+    m.flashT = m.T * 1000 + b.offset;            // ms from motion onset
+    m.landX = m.pos(m.T).x;
+    m.flashOnset = null; m.flashOff = null;
+    return m;
+  });
+  TR = { spec, balls, seen: ph.seen, feedback: ph.feedback, onset: null, freezeAt: null, restarts: pendingRestarts,
+    strayKeys: 0, startIso: new Date().toISOString(), asking: false, answers: {}, askOrder: shuffle(balls.map((b) => b.side)),
+    lastFlashEnd: Math.max(...balls.map((b) => b.flashT)) + FLASH_MS,
+    animEnd: Math.max(...balls.map((b) => Math.max(b.flashT + FLASH_MS, b.T * 1000))) };
+  updateCounter(); showAnswerRow(false);
+  setPrompt(ph.seen ? 'Watch the balls land and judge the timing of each flash.'
+                    : 'Keep the motion going in your mind. Judge the timing of each flash.');
+  drawScene(balls, 0);
+  TR.timer = setTimeout(() => { if (TR && !paused) TR.raf = requestAnimationFrame(frame); }, PRESTATIC_MS);
+}
+function frame(now) {
+  if (!TR || paused || S.state !== 'trial' || TR.asking) return;
+  if (TR.onset === null) TR.onset = now;
+  const ms = Math.max(now, performance.now()) - TR.onset;
+  let t = ms / 1000;
+  if (!TR.seen && t >= PAUSE_S) { if (TR.freezeAt === null) TR.freezeAt = ms; t = PAUSE_S; }
+  const flashes = [];
+  TR.balls.forEach((b) => {
+    if (ms >= b.flashT && ms < b.flashT + FLASH_MS) {
+      if (b.flashOnset === null) b.flashOnset = ms;
+      flashes.push({ x: b.landX, type: b.type });
+    } else if (ms >= b.flashT + FLASH_MS && b.flashOnset !== null && b.flashOff === null) b.flashOff = ms;
+  });
+  drawScene(TR.balls, t, flashes);
+  if (ms >= TR.animEnd + POST_FLASH_MS) { startAsking(); return; }
+  TR.raf = requestAnimationFrame(frame);
+}
+function startAsking() {
+  TR.asking = true; TR.askIdx = 0;
+  // a flash that fell between frames (very rare) still counts as shown; record the last frame time
+  TR.balls.forEach((b) => { if (b.flashOnset === null) b.flashOnset = NaN; });
+  askNext();
+}
+function askNext() {
+  const side = TR.askOrder[TR.askIdx];
+  const b = TR.balls.find((x) => x.side === side);
+  const tFrozen = TR.seen ? 9 : PAUSE_S;
+  drawScene(TR.balls, tFrozen, [], TR.balls.length > 1 ? side : null);
+  setPrompt(`${swatch(b.type)} <b>${TR.balls.length > 1 ? `The ${sideName(side)} ball` : 'The ball'}</b>: compared with when it would really have hit the ground, its flash was…`);
+  showAnswerRow(true);
+  TR.askStart = performance.now();
+}
+function answer(resp, input, t) {
+  const side = TR.askOrder[TR.askIdx];
+  TR.answers[side] = { resp, input, rt: t - TR.askStart, order: TR.askIdx + 1 };
+  TR.askIdx++;
+  if (TR.askIdx < TR.askOrder.length) askNext();
+  else endTrial();
+}
+function abortTrial() {
+  if (!TR) return;
+  clearTimeout(TR.timer); cancelAnimationFrame(TR.raf);
+  pendingRestarts = TR.restarts + 1; TR = null;
+  showAnswerRow(false);
+  if (ctx) drawScene([], 0);
+}
+const truthOf = (off) => (off < 0 ? 'early' : off > 0 ? 'late' : 'ontime');
+
+function endTrial() {
+  const ph = S.phases[S.phaseIdx];
+  const bySide = {}; TR.balls.forEach((b) => { bySide[b.side] = b; });
+  // which ball truly lands first (pairs only)
+  const order = [...TR.balls].sort((a, b) => a.T - b.T || a.side.localeCompare(b.side));
+  S.globalTrial++;
+  const rec = { phase: ph.name, block: ph.block || '', trial_in_phase: S.trialIdx + 1, trial_global: S.globalTrial,
+    n_balls: TR.balls.length, seen: TR.seen ? 1 : 0, restarts: TR.restarts, stray_keys: TR.strayKeys,
+    freeze_ms: TR.freezeAt, start_iso: TR.startIso,
+    impact_tie: TR.balls.length === 2 && TR.balls[0].T === TR.balls[1].T ? 1 : (TR.balls.length === 2 ? 0 : '') };
+  const fb = [];
+  ['L', 'R'].forEach((s) => {
+    const b = bySide[s], k = sideName(s), a = TR.answers[s];
+    const truth = b ? truthOf(b.offset) : '';
+    Object.assign(rec, {
+      [`${k}_type`]: b ? b.type : '', [`${k}_color`]: b ? S.colorOf[b.type] : '',
+      [`${k}_true_ms`]: b ? b.T * 1000 : '', [`${k}_offset_ms`]: b ? b.offset : '',
+      [`${k}_flash_ms`]: b ? b.flashT : '', [`${k}_flash_onset_ms`]: b ? b.flashOnset : '',
+      [`${k}_landing_rank`]: b ? (TR.balls.length === 2 ? order.indexOf(b) + 1 : 1) : '',
+      [`${k}_truth`]: truth, [`${k}_response`]: a ? a.resp : '',
+      [`${k}_correct`]: a ? (a.resp === truth ? 1 : 0) : '', [`${k}_resp_rt_ms`]: a ? a.rt : null,
+      [`${k}_ask_order`]: a ? a.order : '', [`${k}_resp_input`]: a ? a.input : '',
+    });
+    if (b && a) fb.push(`${TR.balls.length > 1 ? swatch(b.type) + ' ' + sideName(s) + ': ' : ''}flash was <b>${RESP_LABEL[truth].toLowerCase()}</b>` +
+      (b.offset ? ` (${b.offset > 0 ? '+' : ''}${b.offset} ms)` : '') + ` — you said ${RESP_LABEL[a.resp].toLowerCase()} ${a.resp === truth ? '✓' : '✗'}`);
+  });
+  S.data.push(rec);
+  TR = null; pendingRestarts = 0;
+  S.state = 'between';
+  showAnswerRow(false); drawScene([], 0);
+  setPrompt(ph.feedback ? fb.join(' &nbsp;·&nbsp; ') : '');
+  S.trialIdx++;
+  pTimeout(() => {
+    if (S.state !== 'between') return;
+    if (S.trialIdx >= ph.trials.length) finishPhase(); else startTrial();
+  }, ph.feedback ? 2200 : ITI_MS);
+}
+
+// ---------- phases ----------
+function finishPhase() {
+  const ph = S.phases[S.phaseIdx];
+  if (ph.name === 'test') saveCSV(S.data.filter((d) => d.phase === 'test' && d.block === ph.block), `block${ph.block}`);
+  S.phaseIdx++; S.trialIdx = 0;
+  if (S.phaseIdx >= S.phases.length) showFinal(false); else showPhaseIntro();
+}
+function instructionsHtml() {
+  return `
+    <p>You'll see one or two balls in a room with a wall in the middle and green ground at the bottom. The balls move as
+    real objects would: they fall under gravity and bounce off the wall.</p>
+    ${S.seenMode
+      ? '<p>The animation plays until the balls land.</p>'
+      : '<p>After half a second the animation <b>freezes</b>. Keep the motion going <b>in your imagination</b>.</p>'}
+    <p>For each ball, a <b>flash</b> ${swatch('hyp')}${swatch('wall')} appears on the ground where it lands, framed in the
+    ball's color. Sometimes the flash comes exactly when the ball hits the ground, sometimes <b>too early</b>, and
+    sometimes <b>too late</b>.</p>
+    <p>After the flashes, judge each ball's flash: <kbd>1</kbd> too early · <kbd>2</kbd> on time · <kbd>3</kbd> too late
+    (or click). With two balls you'll be asked about each one in turn; the ball being asked about is circled.</p>
+    <p class="muted">Pause any time with <kbd>P</kbd>.</p>`;
+}
+function showPhaseIntro() {
+  S.state = 'screen';
+  const ph = S.phases[S.phaseIdx];
+  let body;
+  if (ph.name === 'practice_seen') body = `<h2>Practice 1: watch</h2>${instructionsHtml()}
+    <p>First, a few trials where the animation <b>plays to the end</b>, so you can see what an on-time flash looks like.
+    You'll get feedback.</p>`;
+  else if (ph.name === 'practice_imagine') body = `<h2>Practice 2: imagine</h2>
+    <p>Now the animation will <b>freeze after half a second</b>, as in the real task. Keep the balls moving in your mind
+    and judge each flash. You'll still get feedback on these practice trials.</p>`;
+  else if (ph.block === 1) body = `<h2>Main task</h2>${instructionsHtml()}
+    <p>${S.testFeedback ? 'You will get feedback after each trial.' : 'From now on there is no feedback.'}
+    ${ph.label} · ${ph.trials.length} trials.</p>`;
+  else body = `<h2>Break</h2><p>Block ${ph.block - 1} is done and its data has been saved. Take a short break.</p>
+    <p>Next: ${ph.label} · ${ph.trials.length} trials.</p>`;
+  app.innerHTML = `<div class="panel" style="max-width:640px;margin:30px auto;">${body}
+    <button class="btn primary" id="go">Start (Space)</button></div>`;
+  document.getElementById('go').onclick = () => {
+    renderTask(); S.state = 'between';
+    pTimeout(() => { if (S.state === 'between') startTrial(); }, 600);
+  };
+}
+
+// ---------- pause / end ----------
+function togglePause() {
+  if (!['trial', 'between'].includes(S.state)) return;
+  const ov = document.getElementById('pause-overlay');
+  if (!paused) {
+    paused = true;
+    if (S.state === 'trial') { abortTrial(); S.state = 'between'; S.resume = true; }
+    ov.classList.add('show');
+  } else {
+    paused = false; ov.classList.remove('show');
+    if (S.resume) { S.resume = false; setTimeout(() => { if (S.state === 'between' && !paused) startTrial(); }, 500); }
+  }
+}
+function endSession() {
+  if (!['trial', 'between'].includes(S.state)) return;
+  if (!confirm('End the session now? Data collected so far will be saved.')) return;
+  if (TR) { clearTimeout(TR.timer); cancelAnimationFrame(TR.raf); TR = null; }
+  paused = false;
+  const ph = S.phases[S.phaseIdx];
+  if (ph && ph.name === 'test') saveCSV(S.data.filter((d) => d.phase === 'test' && d.block === ph.block), `block${ph.block}_partial`);
+  showFinal(true);
+}
+
+// ---------- data ----------
+const BALL_COLS = ['type', 'color', 'true_ms', 'offset_ms', 'flash_ms', 'flash_onset_ms', 'landing_rank', 'truth', 'response',
+  'correct', 'resp_rt_ms', 'ask_order', 'resp_input'];
+const COLS = ['participant_id', 'session_id', 'session_start_iso', 'task_version', 'mode', 'offsets_ms', 'mixing',
+  'gravity_px_s2', 'ball_radius_px', 'pause_ms', 'flash_dur_ms', 'color_hyperbole', 'color_wall',
+  'phase', 'block', 'trial_in_phase', 'trial_global', 'n_balls', 'seen', 'impact_tie',
+  ...BALL_COLS.map((c) => 'left_' + c), ...BALL_COLS.map((c) => 'right_' + c),
+  'restarts', 'stray_keys', 'freeze_ms', 'start_iso'];
+function csvCell(v) {
+  if (v === null || v === undefined || (typeof v === 'number' && !Number.isFinite(v))) return '';
+  if (typeof v === 'number' && !Number.isInteger(v)) v = v.toFixed(1);
+  const s = String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function buildCSV(rows) {
+  const base = { participant_id: S.participantId, session_id: S.sessionId, session_start_iso: S.sessionStartIso,
+    task_version: TASK_VERSION, mode: S.seenMode ? 'seen' : 'imagined', offsets_ms: S.offsets.join('|'), mixing: S.mixing,
+    gravity_px_s2: G, ball_radius_px: R, pause_ms: S.seenMode ? '' : PAUSE_S * 1000, flash_dur_ms: FLASH_MS,
+    color_hyperbole: S.colorOf.hyp, color_wall: S.colorOf.wall };
+  return [COLS.join(','), ...rows.map((r) => COLS.map((c) => csvCell(c in r ? r[c] : base[c])).join(','))].join('\n');
+}
+function saveCSV(rows, tag) {
+  if (!rows.length) return;
+  const url = URL.createObjectURL(new Blob([buildCSV(rows)], { type: 'text/csv' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = `iij_${S.participantId.replace(/[^A-Za-z0-9_-]/g, '_')}_${S.sessionId}_${tag}.csv`;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  try { localStorage.setItem('iij_backup_' + S.sessionId, buildCSV(S.data)); } catch (e) {}
+}
+window.addEventListener('beforeunload', (e) => { if (['trial', 'between', 'screen'].includes(S.state)) { e.preventDefault(); e.returnValue = ''; } });
+
+
+// ---------- end-of-session plot: reported choice vs actual flash timing ----------
+function confusionSVG(title, J) {
+  const cols = ['early', 'ontime', 'late'], colLab = ['Too early', 'On time', 'Too late'];
+  const rows = S.offsets;
+  const cw = 78, ch = 38, ml = 92, mt = 70, Wc = ml + cw * 3 + 40, Hc = mt + ch * rows.length + 30;
+  const lerp = (a, b, t) => Math.round(a + (b - a) * t);
+  const fill = (p) => `rgb(${lerp(238, 31, p)},${lerp(244, 95, p)},${lerp(252, 180, p)})`;   // one-hue sequential
+  let g = `<text x="${Wc / 2}" y="18" text-anchor="middle" font-size="14" font-weight="600" fill="#1c1c1a">${title}</text>`;
+  g += `<text x="${ml + cw * 1.5}" y="40" text-anchor="middle" font-size="11" font-weight="600" fill="#5d5c57">Reported</text><text x="${ml + cw * 3 + 8}" y="${mt - 8}" font-size="10" fill="#8a8984">n</text>`;
+  colLab.forEach((c, j) => { g += `<text x="${ml + cw * j + cw / 2}" y="${mt - 8}" text-anchor="middle" font-size="12" fill="#5d5c57">${c}</text>`; });
+  rows.forEach((o, i) => {
+    const r = J.filter((j) => j.offset === o), n = r.length;
+    const truth = o < 0 ? 'early' : o > 0 ? 'late' : 'ontime';
+    g += `<text x="${ml - 8}" y="${mt + ch * i + ch / 2 + 4}" text-anchor="end" font-size="12" fill="#5d5c57">${o > 0 ? '+' : ''}${o} ms</text>`;
+    cols.forEach((c, j) => {
+      const k = r.filter((x) => x.resp === c).length, pr = n ? k / n : 0;
+      const x = ml + cw * j, y = mt + ch * i;
+      g += `<rect x="${x + 1}" y="${y + 1}" width="${cw - 2}" height="${ch - 2}" rx="3" fill="${n ? fill(pr) : '#f4f4f1'}"
+        ${c === truth ? 'stroke="#1c1c1a" stroke-width="2"' : ''}><title>${o} ms flash → "${colLab[j]}": ${k} of ${n}</title></rect>`;
+      g += `<text x="${x + cw / 2}" y="${y + ch / 2 + 5}" text-anchor="middle" font-size="13" fill="${pr > 0.55 ? '#fff' : '#1c1c1a'}">${n ? Math.round(pr * 100) + '%' : '–'}</text>`;
+    });
+    g += `<text x="${ml + cw * 3 + 6}" y="${mt + ch * i + ch / 2 + 4}" font-size="10" fill="#8a8984">${n}</text>`;
+  });
+  g += `<text transform="translate(12 ${mt + ch * rows.length / 2}) rotate(-90)" text-anchor="middle" font-size="11" fill="#5d5c57">Actual flash offset</text>`;
+  return `<svg viewBox="0 0 ${Wc} ${Hc}" style="width:100%;max-width:${Wc}px" role="img" aria-label="${title}: reported versus actual">${g}</svg>`;
+}
+
+// ---------- final screen ----------
+function judgments() {
+  // one entry per judged ball in test trials
+  const out = [];
+  S.data.filter((d) => d.phase === 'test').forEach((d) => ['left', 'right'].forEach((k) => {
+    if (!d[`${k}_type`] || !d[`${k}_response`]) return;
+    out.push({ n: d.n_balls, offset: d[`${k}_offset_ms`], resp: d[`${k}_response`], correct: d[`${k}_correct`],
+      rank: d.n_balls === 2 && !d.impact_tie ? d[`${k}_landing_rank`] : null });
+  }));
+  return out;
+}
+function showFinal(early) {
+  S.state = 'done';
+  const J = judgments();
+  const groups = [['1 ball', (j) => j.n === 1], ['2 balls · lands first', (j) => j.n === 2 && j.rank === 1],
+    ['2 balls · lands second', (j) => j.n === 2 && j.rank === 2], ['2 balls · all', (j) => j.n === 2]];
+  const pct = (a, f) => (a.length ? fmt(100 * a.filter(f).length / a.length) + '%' : '—');
+  const rows = groups.map(([name, f]) => {
+    const g = J.filter(f);
+    const cells = S.offsets.map((o) => { const x = g.filter((j) => j.offset === o); return `<td>${pct(x, (j) => j.resp === 'late')}<br><span class="muted">${pct(x, (j) => j.resp === 'early')}</span></td>`; }).join('');
+    return `<tr><td style="text-align:left">${name}</td>${cells}<td>${pct(g, (j) => j.correct === 1)}</td><td>${g.length}</td></tr>`;
+  }).join('');
+  app.innerHTML = `<div class="panel" style="margin-top:20px;">
+    <h2>Done${early ? ' (ended early)' : ''}. Thank you!</h2>
+    <p>All data (practice and test) has been downloaded as one file.</p>
+    ${J.length ? `<div style="display:flex;flex-wrap:wrap;gap:18px;justify-content:center;margin:10px 0 4px">
+        ${groups.slice(0, 3).map(([name, f]) => `<div style="flex:1 1 300px;max-width:360px">${confusionSVG(name, J.filter(f))}</div>`).join('')}
+      </div>
+      <p class="muted" style="font-size:13px;text-align:center;margin-top:0">Each row shows what was reported for flashes at that
+      offset (row %); outlined cells are correct. Under H1, one ball of each pair drifts toward "Too early".</p>
+      <div style="overflow-x:auto"><table>
+      <tr><th style="text-align:left">Condition</th>${S.offsets.map((o) => `<th>${o > 0 ? '+' : ''}${o} ms</th>`).join('')}<th>Correct</th><th>n</th></tr>
+      ${rows}</table></div>
+      <p class="muted">Cells: % "too late" (top) and % "too early" (grey) for each true flash offset. If imagined motion is
+      serial, judgments for one of the two balls should shift: on-time flashes would feel "too early".</p>` : '<p>No test trials were completed.</p>'}
+    <div class="row"><button class="btn primary" id="dl">Download all data again</button></div>
+    <p class="muted" style="font-size:13px;">Session ${S.sessionId}</p></div>`;
+  document.getElementById('dl').onclick = () => saveCSV(S.data, 'ALL');
+  saveCSV(S.data, 'ALL');
+}
+
+// ---------- setup ----------
+function showSetup() {
+  S.state = 'setup';
+  app.innerHTML = `<div class="panel">
+    <p style="margin:0 0 8px;font-size:14px;"><a href="../index.html" style="color:var(--accent);text-decoration:none;">← All experiments</a></p>
+    <h1>Imagined Impact Judgment</h1>
+    <p class="muted">Variant of Balaban &amp; Ullman (2025), <i>Nature Communications</i> 16:5899, Experiment 1. Same scenes,
+    but instead of pressing a key at impact, a flash marks each ball's landing on time, too early or too late, and the
+    participant judges it. One- and two-ball trials are compared.</p>
+    <div class="row"><label for="pid">Participant ID</label><input type="text" id="pid" placeholder="e.g. P01" autocomplete="off"></div>
+    <div class="row"><label for="offs">Flash offsets (ms, comma-separated; 0 = on time)</label>
+      <input type="text" id="offs" value="${S.offsets.join(', ')}" style="width:200px"></div>
+    <div class="row"><label for="r1">Repetitions · one-ball scenes (×16)</label><input type="number" id="r1" min="0" max="10" value="${S.reps1}">
+      <label for="r2">two-ball scenes (×32)</label><input type="number" id="r2" min="0" max="10" value="${S.reps2}">
+      <span class="muted" id="ntr"></span></div>
+    <div class="row"><label for="mix">One vs two balls</label>
+      <select id="mix"><option value="interleaved">Mixed within blocks (2 blocks)</option>
+      <option value="blocked">Separate one-ball and two-ball blocks (4 blocks, alternating)</option></select></div>
+    <div class="row"><label><input type="checkbox" id="seen"> Perception control: animation plays to impact (no imagination)</label></div>
+    <div class="row"><label><input type="checkbox" id="prac" checked> Practice trials with feedback (4 watched + 6 imagined)</label></div>
+    <div class="row"><label><input type="checkbox" id="tfb"> Feedback during test trials</label></div>
+    <div class="err" id="err"></div>
+    <button class="btn primary" id="start">Start</button></div>`;
+  const upd = () => {
+    const r1 = parseInt(document.getElementById('r1').value, 10) || 0, r2 = parseInt(document.getElementById('r2').value, 10) || 0;
+    document.getElementById('ntr').textContent = `→ ${16 * r1 + 32 * r2} test trials, ${16 * r1 + 64 * r2} judgments`;
+  };
+  ['r1', 'r2'].forEach((id) => { document.getElementById(id).oninput = upd; }); upd();
+  document.getElementById('start').onclick = () => {
+    const err = (m) => { document.getElementById('err').textContent = m; };
+    const offs = document.getElementById('offs').value.split(/[,\s]+/).filter(Boolean).map(Number);
+    if (!offs.length || offs.some((o) => !Number.isFinite(o))) return err('Offsets must be numbers, e.g. -300, 0, 300.');
+    const minOff = (TRUE_T[0] - PAUSE_S) * 1000 - 100;
+    if (offs.some((o) => o < -minOff)) return err(`Earliest allowed offset is -${minOff} ms (flashes must come after the freeze).`);
+    const r1 = parseInt(document.getElementById('r1').value, 10), r2 = parseInt(document.getElementById('r2').value, 10);
+    if (!(r1 >= 0 && r2 >= 0 && r1 + r2 > 0)) return err('Set at least one repetition.');
+    S.participantId = document.getElementById('pid').value.trim() || 'anon';
+    S.offsets = [...new Set(offs)].sort((a, b) => a - b); S.reps1 = r1; S.reps2 = r2;
+    S.mixing = document.getElementById('mix').value; S.seenMode = document.getElementById('seen').checked;
+    S.doPractice = document.getElementById('prac').checked; S.testFeedback = document.getElementById('tfb').checked;
+    S.sessionStartIso = new Date().toISOString();
+    S.phases = buildPhases(); S.phaseIdx = 0; S.trialIdx = 0;
+    showPhaseIntro();
+  };
+}
+showSetup();
+</script>
+</body>
+</html>
