@@ -496,12 +496,93 @@ function confusionSVG(title, J) {
 }
 
 // ---------- final screen ----------
+// ---------- subjective impact time (analogue of the tracking task's response-time plot) ----------
+// Model: imagined landing S ~ Normal(T + d, sigma). A flash at offset o (ms from the true impact) is
+// judged "on time" if |o - (S - T)| <= c, "too early" if below, "too late" if above.
+// d is fitted per condition x true impact time; sigma and c are shared. Subjective impact = T + d.
+function erfA(x) {
+  const s = x < 0 ? -1 : 1; x = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * x);
+  return s * (1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x));
+}
+const PhiA = (z) => 0.5 * (1 + erfA(z / Math.SQRT2));
+function llJudgment(j, d, sigma, c) {
+  const x = j.offset - d;
+  const pE = PhiA((-c - x) / sigma), pL = 1 - PhiA((c - x) / sigma);
+  const p = j.resp === 'early' ? pE : j.resp === 'late' ? pL : 1 - pE - pL;
+  return Math.log(Math.max(p, 1e-9));
+}
+function fitSubjective(J, cellOf) {
+  const cells = {};
+  J.forEach((j) => { const k = cellOf(j); if (k) (cells[k] = cells[k] || []).push(j); });
+  const keys = Object.keys(cells);
+  if (!keys.length) return {};
+  const d = {}; keys.forEach((k) => { d[k] = 0; });
+  let sigma = 150, c = 150;
+  const cellLL = (k, dk, s, cc) => cells[k].reduce((a, j) => a + llJudgment(j, dk, s, cc), 0);
+  const DMIN = -800, DMAX = 1500;
+  for (let it = 0; it < 5; it++) {
+    keys.forEach((k) => {
+      let best = d[k], bl = -Infinity;
+      for (let x = DMIN; x <= DMAX; x += 10) { const l = cellLL(k, x, sigma, c); if (l > bl) { bl = l; best = x; } }
+      for (let x = best - 10; x <= best + 10; x += 1) { const l = cellLL(k, x, sigma, c); if (l > bl) { bl = l; best = x; } }
+      d[k] = best;
+    });
+    let bs = sigma, bc = c, bl = -Infinity;
+    for (let s = 30; s <= 600; s += 15) for (let cc = 10; cc <= 500; cc += 10) {
+      const l = keys.reduce((a, k) => a + cellLL(k, d[k], s, cc), 0);
+      if (l > bl) { bl = l; bs = s; bc = cc; }
+    }
+    sigma = bs; c = bc;
+  }
+  const lo = Math.min(...S.offsets) - c, hi = Math.max(...S.offsets) + c;
+  const out = {};
+  keys.forEach((k) => {
+    const h = 5, f0 = cellLL(k, d[k], sigma, c);
+    const curv = -(cellLL(k, d[k] + h, sigma, c) - 2 * f0 + cellLL(k, d[k] - h, sigma, c)) / (h * h);
+    out[k] = { d: d[k], se: curv > 1e-9 ? Math.sqrt(1 / curv) : NaN, n: cells[k].length,
+      outOfRange: d[k] <= lo || d[k] >= hi };
+  });
+  out._sigma = sigma; out._c = c;
+  return out;
+}
+function subjChartSVG(series) {
+  const Wc = 560, Hc = 380, ml = 58, mr = 16, mt = 40, mb = 48;
+  const ys = series.flatMap((s) => s.points.map((p) => p.y));
+  if (!ys.length) return '';
+  const x0 = 0.9, x1 = 1.7;
+  const y0 = Math.min(0.8, Math.floor(Math.min(...ys) * 2) / 2), y1 = Math.max(1.8, Math.ceil(Math.max(...ys) * 2) / 2);
+  const X = (v) => ml + (v - x0) / (x1 - x0) * (Wc - ml - mr), Y = (v) => mt + (1 - (v - y0) / (y1 - y0)) * (Hc - mt - mb);
+  const cl = (v) => Math.min(y1, Math.max(y0, v));
+  let g = '';
+  for (let v = Math.ceil(y0 * 2) / 2; v <= y1 + 1e-9; v += 0.5)
+    g += `<line x1="${ml}" x2="${Wc - mr}" y1="${Y(v)}" y2="${Y(v)}" stroke="#e4e3df"/><text x="${ml - 8}" y="${Y(v) + 4}" text-anchor="end" font-size="12" fill="#5d5c57">${v.toFixed(1)}</text>`;
+  TRUE_T.forEach((v) => { g += `<text x="${X(v)}" y="${Hc - mb + 18}" text-anchor="middle" font-size="12" fill="#5d5c57">${v.toFixed(1)}</text>`; });
+  g += `<text x="${(ml + Wc - mr) / 2}" y="${Hc - 8}" text-anchor="middle" font-size="12" fill="#5d5c57">True impact time (s)</text>`;
+  g += `<text transform="translate(14 ${(mt + Hc - mb) / 2}) rotate(-90)" text-anchor="middle" font-size="12" fill="#5d5c57">Estimated subjective impact time (s)</text>`;
+  const lo = Math.max(x0, y0), hi = Math.min(x1, y1);
+  g += `<line x1="${X(lo)}" y1="${Y(lo)}" x2="${X(hi)}" y2="${Y(hi)}" stroke="#8a8984" stroke-width="1.5" stroke-dasharray="5 5"/>`;
+  g += `<text x="${X(hi) - 4}" y="${Y(hi) + 16}" text-anchor="end" font-size="11" fill="#5d5c57">perfect timing</text>`;
+  series.forEach((s, si) => {
+    const jit = (si - (series.length - 1) / 2) * 0.022;
+    const pts = s.points.filter((p) => Number.isFinite(p.y));
+    g += `<polyline points="${pts.map((p) => `${X(p.T + jit)},${Y(cl(p.y))}`).join(' ')}" fill="none" stroke="${s.color}" stroke-width="2"/>`;
+    pts.forEach((p) => {
+      if (Number.isFinite(p.se)) g += `<line x1="${X(p.T + jit)}" x2="${X(p.T + jit)}" y1="${Y(cl(p.y - p.se))}" y2="${Y(cl(p.y + p.se))}" stroke="${s.color}" stroke-width="2"/>`;
+      g += `<circle cx="${X(p.T + jit)}" cy="${Y(cl(p.y))}" r="6" fill="${p.outOfRange ? '#fff' : s.color}" stroke="${p.outOfRange ? s.color : '#fff'}" stroke-width="2">
+        <title>${s.name}, true ${p.T.toFixed(1)} s: subjective ${(p.y * 1000).toFixed(0)} ms (shift ${p.d > 0 ? '+' : ''}${p.d} ms ± ${fmt(p.se * 1000)}, n=${p.n})${p.outOfRange ? ' — beyond the tested offsets' : ''}</title></circle>`;
+    });
+  });
+  const leg = series.map((s, i) => `<g transform="translate(${ml + 6 + i * 165} 16)"><circle r="6" cx="6" cy="0" fill="${s.color}"/><text x="18" y="4" font-size="13" fill="#1c1c1a">${s.name}</text></g>`).join('');
+  return `<svg viewBox="0 0 ${Wc} ${Hc}" style="width:100%;max-width:${Wc}px;display:block;margin:8px auto;" role="img" aria-label="Estimated subjective impact time versus true impact time">${g}${leg}</svg>`;
+}
+
 function judgments() {
   // one entry per judged ball in test trials
   const out = [];
   S.data.filter((d) => d.phase === 'test').forEach((d) => ['left', 'right'].forEach((k) => {
     if (!d[`${k}_type`] || !d[`${k}_response`]) return;
-    out.push({ n: d.n_balls, offset: d[`${k}_offset_ms`], resp: d[`${k}_response`], correct: d[`${k}_correct`],
+    out.push({ n: d.n_balls, T: d[`${k}_true_ms`] / 1000, offset: d[`${k}_offset_ms`], resp: d[`${k}_response`], correct: d[`${k}_correct`],
       rank: d.n_balls === 2 && !d.impact_tie ? d[`${k}_landing_rank`] : null });
   }));
   return out;
@@ -512,6 +593,20 @@ function showFinal(early) {
   const groups = [['1 ball', (j) => j.n === 1], ['2 balls · lands first', (j) => j.n === 2 && j.rank === 1],
     ['2 balls · lands second', (j) => j.n === 2 && j.rank === 2], ['2 balls · all', (j) => j.n === 2]];
   const pct = (a, f) => (a.length ? fmt(100 * a.filter(f).length / a.length) + '%' : '—');
+  // subjective impact time per condition x true time
+  const grp = (j) => (j.n === 1 ? 'one' : j.rank === 1 ? 'first' : j.rank === 2 ? 'second' : null);
+  const fit = J.length ? fitSubjective(J, (j) => { const g = grp(j); return g ? `${g}|${j.T}` : null; }) : {};
+  const sser = [['1 ball', 'one', '#8a8984'], ['2 balls · lands first', 'first', '#2a78d6'], ['2 balls · lands second', 'second', '#eb6834']]
+    .map(([name, key, color]) => ({ name, color, points: TRUE_T.map((T) => {
+      const f = fit[`${key}|${T}`]; if (!f) return null;
+      return { T, y: T + f.d / 1000, se: f.se / 1000, d: f.d, n: f.n, outOfRange: f.outOfRange };
+    }).filter(Boolean) })).filter((x) => x.points.length);
+  const subjPlot = sser.length ? `<h3 style="margin:18px 0 0;font-size:16px">When did each ball seem to land?</h3>
+    ${subjChartSVG(sser)}
+    <p class="muted" style="font-size:13px;text-align:center;margin-top:0">Estimated from the early / on time / late answers:
+    the flash offset that would feel "on time", added to the true impact time (±1 SE). Hollow dots lie beyond the tested
+    offsets. Fit: trial-to-trial spread σ = ${fit._sigma} ms, "on time" window ±${fit._c} ms. Under H1 the
+    "lands second" (or one of the two-ball) series sits above the dashed line; under H2 all series follow it.</p>` : '';
   const rows = groups.map(([name, f]) => {
     const g = J.filter(f);
     const cells = S.offsets.map((o) => { const x = g.filter((j) => j.offset === o); return `<td>${pct(x, (j) => j.resp === 'late')}<br><span class="muted">${pct(x, (j) => j.resp === 'early')}</span></td>`; }).join('');
@@ -520,6 +615,7 @@ function showFinal(early) {
   app.innerHTML = `<div class="panel" style="margin-top:20px;">
     <h2>Done${early ? ' (ended early)' : ''}. Thank you!</h2>
     <p>All data (practice and test) has been downloaded as one file.</p>
+    ${subjPlot}
     ${J.length ? `<div style="display:flex;flex-wrap:wrap;gap:18px;justify-content:center;margin:10px 0 4px">
         ${groups.slice(0, 3).map(([name, f]) => `<div style="flex:1 1 300px;max-width:360px">${confusionSVG(name, J.filter(f))}</div>`).join('')}
       </div>

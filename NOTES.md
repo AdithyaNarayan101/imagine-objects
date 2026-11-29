@@ -42,12 +42,28 @@ Let *s* be the extra delay of a serially simulated second object; the paper's re
 2. **Psychometric fit.** For each condition, fit the cumulative probability of "late" or "on time or late" against flash offset. Compare the point of subjective simultaneity and the slope between one-ball and two-ball trials.
    - H1: the two-ball curve shifts right and/or flattens. Under H1 it is a *mixture* of an accurate curve and a curve shifted by *s*.
    - H2: same curves.
-3. **Which ball is "second"?** Unlike Exp 1b, the response order does not reveal which ball the participant simulated first. Approaches:
+3. **Subjective impact time** (the counterpart of the tracking task's response-time plot, shown on the end screen).
+   - **Model:** the imagined landing time is Normal(*T* + *d*, σ). A flash at offset *o* is judged "on time" if
+     |*o* − (imagined − *T*)| ≤ *c*, otherwise "too early" or "too late".
+   - **Fit:** *d* is fitted by maximum likelihood for each condition (one ball; two balls, lands first; two balls,
+     lands second) and each true impact time, with σ and *c* shared.
+   - **Plot:** estimated subjective impact time, *T* + *d*, against *T*, with a dashed line for perfect timing.
+   - **Predictions:** H1 puts one two-ball series above the line, roughly where the second key press fell in Exp 1b;
+     H2 keeps all series on it.
+   - **Check with simulated observers:** a serial observer whose second ball came 420–660 ms late gave estimates of
+     about 545–575 ms; a parallel observer's series all fell within about ±90 ms of the line.
+   - **Measurable range:** delays are only measurable up to about the largest offset plus *c*. With ±400 ms offsets
+     that's about 540 ms, so the simulated serial delays were cut off there. To measure H1-sized delays, include late
+     offsets of +600 to +800 ms (e.g. −400, −200, 0, 200, 400, 600, 800), and keep the offsets balanced so late flashes
+     don't become predictable. Points beyond the tested range show as hollow dots.
+   - **Pooling participants:** fit *d* per participant (random effects), or pool judgments across participants and
+     bootstrap by participant.
+4. **Which ball is "second"?** Unlike Exp 1b, the response order does not reveal which ball the participant simulated first. Approaches:
    - Split by the ball that **truly lands first vs second** (`landing_rank`). People may simulate the earlier-landing ball first, but this is not guaranteed.
    - **Within-trial pattern.** H1 predicts that in a two-ball trial, at most one ball is judged accurately and the other is biased. Compare against how often both are correct or both biased, given the one-ball accuracy.
    - Fit a mixture model per participant: each two-ball trial has one ball delayed by *s* (with *s* estimated), versus a model with no delay. Compare the two models.
-4. **Order of asking** (`ask_order`) is random. A bias that depends on ask order rather than on landing would point to a readout or memory effect, not to the imagination.
-5. **Controls:**
+5. **Order of asking** (`ask_order`) is random. A bias that depends on ask order rather than on landing would point to a readout or memory effect, not to the imagination.
+6. **Controls:**
    - The perception-control version (seen) should show no difference between one and two balls.
    - Movement type (cannonball vs wall ball) and true impact time go in as covariates.
 
